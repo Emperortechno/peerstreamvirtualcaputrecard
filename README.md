@@ -1,145 +1,158 @@
 # PeerStream (protocol 3)
 
-Share the screen of one computer with another over your home network. The **sending PC** (your Linux laptop)
-captures the game. The **receiving PC** (your Windows PC) shows it in a browser, or in a Meld Studio Browser Source.
+Turn one PC into a **low-latency peer-to-peer virtual capture card** for another PC over your home network.
+The **sending PC** (Linux or Windows) captures a game, window, or display. The **receiving PC** shows it in a browser
+or as a **Meld Studio / OBS Browser Source**.
 
-- A **six-digit code** links the two PCs. The code is never sent in the clear. A device that doesn't know it cannot join.
-- Once a receiving PC has paired, it reconnects on its own, including after a browser refresh, without the code.
-- Offers and answers are **encrypted and authenticated** end to end, so the relay cannot read or change them.
-- Everything runs on your network. The relay keeps its state in a **local SQLite database** (`peerstream.db`).
+- **Zero external dependencies:** pure Python standard library relay, local SQLite database (`peerstream.db`), bundled
+  P-256 cryptography (`vendor/ps-crypto.js`), and a **built-in STUN (RFC 5389) + LAN-scoped TURN (RFC 5766) server**.
+- **End-to-end encrypted signaling:** SPAKE2 over P-256 pairs the two PCs using a single-use 6-digit code; offers and
+  answers are sealed with AES-256-GCM. The code is never sent in the clear.
+- **Auto-reconnect:** paired receiving PCs reconnect automatically (including after browser refreshes or relay restarts)
+  without re-entering the code.
+- **Capture-card controls:** codec preference (`H.264`, `VP9`, `AV1`, `VP8`), up to `60 Mbps`, stereo Opus game audio,
+  live bitrate/content-mode changes, live window switching, ultra-low-latency receiver buffer, P2P DataChannel RTT pings,
+  sparklines, and a clean-feed mode (`?clean=1`) for Meld Studio and OBS.
 
-## Setup
+## Quick Setup — Classic LAN Mode (One-Way)
 
-1. Extract the whole folder on the **sending PC**. Keep the files together.
+1. Extract the entire folder on the **sending PC**. Keep all files together.
 2. Start the relay:
-   - Linux: `chmod +x start_relay.sh` once, then `./start_relay.sh`
-   - Windows: double-click `start_relay.bat`
-3. The sending page opens at `http://localhost:8765/share`. Press **Start sharing**, choose the game or screen, and tick
-   **Share audio** if you want game sound.
-4. On the **receiving PC**, open the receiving address the relay prints, for example `http://192.168.1.50:8765/`.
-   It asks for the six-digit code. Type it and press **Connect**. Use the same address as the Browser Source URL.
-5. Next time, the receiving PC reconnects by itself. Use **Forget paired receiving PCs** on the sending page to unpair.
+   - **Linux:** `chmod +x start_relay.sh` once, then `./start_relay.sh`
+   - **Windows:** double-click `start_relay.bat`
+3. The sending page opens at `http://localhost:8765/share`. Pick your FPS, resolution, bitrate, codec, and click
+   **Start sharing** (tick **Share audio** in the browser picker for game sound).
+4. On the **receiving PC**, open the address printed by the relay (or copy it from the sender page):
+   - Standard view: `http://<LAN-IP>:8765/`
+   - **Meld Studio / OBS clean feed:** `http://<LAN-IP>:8765/?clean=1`
+   - **Diagnostics overlay on load:** `http://<LAN-IP>:8765/?diag=1`
+   - Optional buffer param: `&latency=low`, `&latency=balanced`, or `&latency=smooth`
+5. Enter the 6-digit code (spaces/dashes are stripped automatically) and press **Connect**.
 
-Each new Start sharing, and each successful pairing, makes a new code. A wrong code is refused, and after five wrong
-attempts the code locks and a new one is made. A wrong attempt never disturbs a stream that is already running.
+## Two-Way Virtual Capture Mode (Cloudflare Tunnel + PeerJS + WebRTC)
 
-## Getting the two PCs to connect
+Open `http://localhost:8765/peer` (or launch `start_tunnel_peer.bat` / `./start_tunnel_peer.sh`) to send **and** receive
+full-screen or window feeds with stereo audio in **both directions** (A → B, B → A, or simultaneously) over LAN or
+across the internet.
 
-Both PCs must be on the same router. Most failures are the network blocking direct traffic between them:
+- **PeerJS CDN with fallback:** loads PeerJS 1.5.4 automatically from `unpkg.com` with fallback to `cdn.jsdelivr.net`.
+- **Cloudflare Tunnel (HTTPS):** install `cloudflared` (`winget install --id Cloudflare.cloudflared` on Windows,
+  `brew install cloudflared` on macOS) and run with `--tunnel` (or click **Start CF Tunnel** on `/peer`) to expose an
+  ephemeral `https://*.trycloudflare.com/peer` link without port forwarding. For a persistent custom domain, pass
+  `--tunnel-token <TOKEN> --tunnel-hostname <URL>` or set `cloudflare_tunnel` in `peerstream_config.json`.
+- **One-click invite & clean feed links:** share `<base>/peer?connect=<PEER_ID>&key=<PASSCODE>` for two-way access, or
+  `<base>/peer?connect=<PEER_ID>&key=<PASSCODE>&clean=1` for a Meld Studio / OBS Browser Source.
+- **Zero-glare full duplex:** each direction uses an independent WebRTC media call so either PC can start, stop, or
+  live-switch windows (`replaceTrack`) without interrupting the reverse stream.
+- **Passcode & TURN ready:** optional room passcode checks happen before media is exchanged, and the **Advanced
+  Signaling & ICE / TURN Settings** drawer lets you configure a custom PeerJS server or external TURN server (for strict
+  symmetric NATs).
 
-- **Windows:** set the network to **Private** (Settings > Network & internet > your network). Allow Chrome or Edge through
-  the firewall on private networks.
-- **Linux (ufw):** `sudo ufw allow 8765/tcp` for the relay. Allow the browser's UDP traffic on your LAN, for example
-  `sudo ufw allow from 192.168.0.0/16` (use your own subnet).
-- **VPNs:** pause them on both PCs while streaming.
-- **Guest Wi-Fi or client isolation:** the two PCs must not be isolated from each other. Use the main network.
-- **Still no path:** the sending page shows a connection doctor message. A **local TURN server** lets both PCs connect
-  through a machine you run (see below). It uses one port, works over TCP as well, and needs no internet.
+## Receiver Keyboard Shortcuts
 
-### Optional local TURN server (for when direct traffic is blocked)
+- `F`: Full screen
+- `D`: Toggle diagnostics overlay
+- `M`: Mute / unmute audio
+- `P`: Picture-in-Picture
+- `C`: Connect / Disconnect
 
-Install `coturn` on the sending PC (open source). Start it with a shared secret and realm, for example in
-`/etc/turnserver.conf`:
+In normal mode, receiver controls auto-hide 2.5 seconds after playback goes live and reappear on mouse move.
+In `?clean=1` mode, all overlays stay completely hidden while streaming.
 
-```
-listening-port=3478
-realm=peerstream
-use-auth-secret
-static-auth-secret=CHANGE-THIS-TO-A-LONG-RANDOM-STRING
-no-cli
-```
+## Built-in STUN & TURN (and Optional External Servers)
 
-Then add the same secret to `peerstream_config.json` next to the relay:
+PeerStream runs a **built-in STUN (UDP) + TURN (UDP & TCP) server** automatically on port `3478` (falling back to an
+ephemeral port if `3478` is already in use):
+
+- Requires **no internet** and **no `coturn` install**.
+- TURN uses short-lived coturn-style HMAC-SHA1 credentials generated from a fresh per-run secret.
+- TURN **refuses to relay to public internet IPs** (RFC 1918, loopback, and link-local IPv4 only), so it cannot be
+  abused as an open relay.
+- When direct PC-to-PC UDP works, WebRTC streams directly (`Direct LAN (UDP)`). When Wi-Fi client isolation or a
+  firewall blocks direct UDP, it can fall back automatically to `TURN Relay`.
+
+To customize it, copy `peerstream_config.example.json` to `peerstream_config.json`:
 
 ```json
 {
   "ice_servers": [],
-  "turn": {
-    "urls": ["turn:192.168.1.50:3478?transport=udp", "turn:192.168.1.50:3478?transport=tcp"],
-    "secret": "CHANGE-THIS-TO-A-LONG-RANDOM-STRING",
-    "ttl": 43200
-  }
+  "builtin_stun": true,
+  "builtin_turn": true,
+  "stun_port": 3478
 }
 ```
 
-The relay creates short-lived TURN logins from the secret. The secret itself is never sent to a browser.
-The default is `[]`: no internet servers at all. Add a public STUN server to `ice_servers` only if you ever need the
-PCs on different networks.
+- **External `coturn`:** add a `"turn": {"urls": [...], "secret": "...", "ttl": 43200}` block. PeerStream will use your
+  external TURN server instead of starting the built-in TURN listener.
+- **Cross-network / internet streaming:** add STUN entries such as `{"urls": "stun:stun.l.google.com:19302"}` to
+  `ice_servers` (and configure an external TURN server with port forwarding if symmetric NAT blocks direct traffic).
 
-Reaching the PCs from the internet needs port forwarding on your router and, for reliable results, a TURN server
-you host. This build is designed for the home network.
+## CLI Options
 
-## Security model
+```
+python3 peerstream_relay.py [options]
+  --port PORT         HTTP relay port (default: 8765)
+  --host HOST         Bind address (default: 0.0.0.0)
+  --db PATH           SQLite database path (default: peerstream.db)
+  --stun-port PORT    Built-in STUN/TURN port (default: 3478, 0 = ephemeral)
+  --no-stun           Disable built-in STUN server
+  --no-turn           Disable built-in TURN server
+  --tunnel            Start a Cloudflare Quick Tunnel for HTTPS access
+  --no-tunnel         Disable Cloudflare Tunnel even if enabled in config
+  --tunnel-token TOK  Cloudflare Named Tunnel token
+  --tunnel-hostname H Public HTTPS hostname for Named Tunnel
+  --mode MODE         Auto-open mode: classic (/share) or peer (/peer)
+  --no-open           Do not automatically open the sending page in a browser
+```
 
-- **The code.** Pairing uses SPAKE2 over P-256, a password-authenticated key exchange. The code is never sent in the
-  clear, and an observer cannot test guesses offline. Each attempt allows one guess, and the code locks after five
-  wrong attempts.
-- **Keys.** Session keys come from the exchange. They protect each offer and answer with AES-256-GCM, and the key
-  confirmations bind both sides. The relay stores only public exchange values and ciphertext.
-- **Resume.** Each paired receiving PC keeps a device key in its browser. Reconnects prove possession of that key with
-  an HMAC over a fresh nonce, so a captured message cannot be replayed.
-- **Relay.** It listens on your LAN. Sending-PC controls accept only requests from the sending PC itself, and they need
-  a per-session token. The token is stored only as a hash in the database.
-- **Limits.** Anyone on your network can see that a session exists, and can make the connection fail. Browser
-  storage holds the device keys, so protect the accounts on both PCs. Protocol 3 is for home networks, not for
-  untrusted networks.
+## Firewall Tips (Local Subnet Only)
 
-## Reliability
+- **Windows:** set your active network profile to **Private** (Settings → Network & internet) and allow Python and
+  Chrome/Edge on Private networks.
+- **Linux (ufw):** allow only your LAN subnet (replace `192.168.1.0/24` with yours):
+  ```bash
+  sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp
+  sudo ufw allow from 192.168.1.0/24 to any port 3478 proto tcp
+  sudo ufw allow from 192.168.1.0/24 to any proto udp
+  ```
+- **Linux (firewalld):** the relay prints exact subnet-only rich rules when `firewalld` is running.
+- **VPNs:** pause VPNs on both PCs while streaming.
 
-- **Local database.** Sessions, pending codes, encrypted offers, and events are stored in SQLite (WAL mode). A relay
-  restart keeps sessions, so the stream does not need to re-register.
-- **No connection flood.** At most 64 requests run at once. Extra requests get an immediate `503` instead of
-  waiting. The listen queue holds 128 pending connections. The default queue of 5 dropped bursts, which looked like
-  freezes.
-- **Watchdog and restart.** The relay records stalls in its event log. If the server loop fails, the relay restarts
-  it, and it stops only after repeated failures.
-- **Caches.** The database prunes old events and keeps cache entries under 4 MB, evicting the least recently used. The
-  pages keep bounded sample caches with time limits.
-- **Memory governor.** When the browser heap is close to its limit, the sending page lowers the capture frame rate
-  and drops cached samples. The receiving page lowers its jitter buffer. Browsers without memory reporting skip this.
-- **Connection doctor.** A connection that cannot find a network path after about 20 seconds says so, and names the
-  likely cause.
+## Security Model
+
+- **Pairing:** SPAKE2 over P-256 (`vendor/ps-crypto.js`, MIT). The 6-digit PIN is never sent in plaintext, cannot be
+  brute-forced offline, is single use, and locks after 5 wrong attempts.
+- **Signaling:** SDP offers and answers are encrypted and authenticated with AES-256-GCM and bound to session/offer IDs.
+- **Resume:** Paired receiving PCs keep a device key in browser `localStorage` and authenticate reconnects with HMAC over
+  a fresh nonce. The relay stores only public values and ciphertext.
+- **Relay access:** Sender controls accept requests only from loopback (`localhost`) with a SHA-256 hashed session token.
+- **Built-in TURN:** Authenticated with short-lived HMAC-SHA1 credentials; relays strictly to private/LAN/loopback IPv4.
 
 ## Tests
 
 ```bash
-# Relay: sessions, pairing, persistence, limits, configuration (Python standard library only)
+# Built-in STUN/TURN protocol tests (Python stdlib only)
+python3 tests/test_stun_turn.py -v
+
+# Relay server, DB, security, capacity, firewall hints (Python stdlib only)
 python3 tests/test_relay.py -v
 
-# Cryptography and policy helpers, run against the shipped page code (Node 18 or newer)
+# Pairing crypto, SDP tuning, path classification, caches, policies (Node 18+)
 node --test tests/pairing.test.js
 
-# Real two-browser flow: pairing, refresh, wrong code, relay restart (needs the packages in tests/package.json)
+# End-to-end two-browser WebRTC flow (requires npm install in tests/)
 cd tests && npm install && node browser_flow.mjs
 ```
 
-What these prove, and what they don't:
-
-- The relay and cryptography tests pass on the build in this package.
-- The browser flow was run here in headless Chromium on one machine, with both pages on the same relay. It exercises
-  the real WebRTC connection and the real page code. It does not cross two physical computers, so run it once on
-  your own two machines.
-- Not tested here: a TURN server, the memory governor under real memory pressure, Windows-specific startup checks,
-  and the watchdog's stall detection under real load. Those are implemented but not verified in this environment.
-
-## Troubleshooting
-
-| What you see | What to do |
-| --- | --- |
-| The receiving PC says "Looking for the sending PC" | Press Start sharing on the sending PC. Check that the receiving address matches the one the relay prints. |
-| "No code is open on the sending PC yet" | Press Start sharing, then type the code the sending PC shows. |
-| "The sending PC could not be verified" | The code is wrong. Type the code currently shown on the sending PC. |
-| "The sending PC locked this code" | Too many wrong codes. Wait for the new code, then type it. |
-| The sending page says "No network path between the two PCs" | Check the firewall, the network type, the VPNs, and client isolation. Consider the local TURN server. |
-| "Relay and page versions differ" | Re-extract the whole folder on the sending PC. |
-| "already running on port 8765" | Another relay window is open. Close it. |
-| The stream connects, then stops | Check the sending page. "Reconnecting" means it is retrying. If it persists, check Wi-Fi strength and interference. |
-| Audio says "NOT sending" | Tick "Share audio" in the picker. Use Chrome or Chromium, which can share system audio on Windows and on Linux with PipeWire or PulseAudio. |
-
 ## Files
 
-- `peerstream_relay.py`: relay, protocol 3, with the local database.
-- `peerstream_auto.html`: the page. The relay serves the sending build or the receiving build for each device.
-- `vendor/ps-crypto.js`: the bundled P-256 library (`vendor/LICENSE-noble-curves.txt`, MIT). It is served by the relay, not from the internet.
-- `start_relay.sh` / `start_relay.bat`: launchers for Linux and Windows.
-- `tests/`: relay tests, cryptography tests, and the real-browser flow test.
+- `peerstream_relay.py` — HTTP relay, local SQLite WAL database, diagnostics, and firewall hints.
+- `peerstream_tunnel.py` — zero-dependency Cloudflare Tunnel (`cloudflared`) Quick/Named tunnel manager.
+- `peerstream_stun_turn.py` — built-in zero-dependency STUN (RFC 5389) + LAN-scoped TURN (RFC 5766) server.
+- `peerstream_peer.html` — two-way PeerJS + WebRTC virtual capture UI with CDN fallback and `?clean=1` mode.
+- `peerstream_auto.html` — single template served separately as sender (`/share`) or receiver (`/`).
+- `vendor/ps-crypto.js` — bundled `@noble/curves` P-256 library (`vendor/LICENSE-noble-curves.txt`, MIT).
+- `peerstream_config.example.json` — example configuration for STUN/TURN, Cloudflare Tunnel, and PeerJS options.
+- `start_relay.sh` / `start_relay.bat` — Classic LAN mode launchers.
+- `start_tunnel_peer.sh` / `start_tunnel_peer.bat` — Two-Way PeerJS + Cloudflare Tunnel launchers.
+- `tests/` — STUN/TURN, tunnel, relay, crypto/helper, and browser flow tests.

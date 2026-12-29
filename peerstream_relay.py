@@ -3,8 +3,9 @@
 PeerStream relay, protocol 3.
 
 Runs on the sending PC (Linux laptop or Windows). It serves the PeerStream page, keeps session
-state in a local SQLite database (peerstream.db), and passes encrypted pairing messages, offers,
-and answers between devices. It never sees the PIN, session keys, or media.
+state in a local SQLite database (peerstream.db), runs an optional built-in zero-dependency
+STUN (RFC 5389) + LAN-scoped TURN (RFC 5766) server, and passes encrypted pairing messages,
+offers, and answers between devices. It never sees the PIN, session keys, or media.
 
   python3 peerstream_relay.py        (Linux: ./start_relay.sh   Windows: start_relay.bat)
 """
@@ -14,23 +15,35 @@ import base64
 import collections
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
 import secrets
+import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
-import shutil
-import signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+try:
+    import peerstream_stun_turn as builtin_ice
+except ImportError:
+    builtin_ice = None
+
+try:
+    import peerstream_tunnel
+except ImportError:
+    peerstream_tunnel = None
+
 PROTOCOL = 3
 PAGE_NAME = "peerstream_auto.html"
+PEER_PAGE_NAME = "peerstream_peer.html"
 VENDOR_NAME = os.path.join("vendor", "ps-crypto.js")
 CONFIG_NAME = "peerstream_config.json"
 DB_NAME = "peerstream.db"
@@ -48,8 +61,9 @@ CACHE_MAX_BYTES = 4 * 1024 * 1024
 JANITOR_SECONDS = 30
 WATCHDOG_SECONDS = 1.0
 LAG_WARN_SECONDS = 2.0
+DEFAULT_STUN_PORT = 3478
 DEFAULT_ICE = []          # local only by default: no internet servers. Add STUN/TURN in peerstream_config.json.
-RECEIVER_STATES = {"searching", "negotiating", "connecting", "connected", "disconnected", "failed", "need-restart"}
+RECEIVER_STATES = {"searching", "negotiating", "connecting", "connected", "disconnected", "paused", "failed", "need-restart"}
 LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 TOKEN_HEADER = "X-PeerStream-Token"
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -68,16 +82,49 @@ CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, v TEXT NOT NULL, size INTE
 """
 
 LOCK = threading.RLock()          # one database connection, used under this lock
+STOP_EVENT = threading.Event()
+ACTIVE_SERVER = None
 DB = None
 RELAY_ID = secrets.token_hex(4).upper()
 PAGE = {"receiver": b"", "sender": b""}
+PEER_PAGE = b""
 VENDOR_JS = ""
 ICE_STATIC = DEFAULT_ICE
 TURN = None
+BUILTIN_STUN_TURN = None
+CFG_BUILTIN_STUN = True
+CFG_BUILTIN_TURN = True
+CFG_STUN_PORT = DEFAULT_STUN_PORT
+TUNNEL = None
+CFG_TUNNEL_ENABLED = False
+CFG_TUNNEL_TOKEN = ""
+CFG_TUNNEL_HOSTNAME = ""
+PEERJS_CFG = {"host": "0.peerjs.com", "port": 443, "path": "/", "secure": True}
 WARNINGS = []
 PORT = 8765
 STATS = {"lag_ms": 0.0, "rejected": 0, "requests": 0, "started": time.time()}
-PIN_HITS = collections.OrderedDict()   # ip -> recent GET timestamps (bounded by the janitor)
+PIN_HITS = collections.OrderedDict()   # ip -> recent GET timestamps (guarded by LOCK)
+PEER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+PEER_TTL_SECONDS = 45
+PEERS = {}                             # peer_id -> {peer_id, label, key, sharing, is_host, seen} (guarded by LOCK)
+WARNINGS_CHECKED_AT = 0.0
+WARNINGS_TTL_SECONDS = 15.0
+
+
+def app_root():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def bundle_root():
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return sys._MEIPASS
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+class BodyTooLarge(ValueError):
+    pass
 
 
 def now():
@@ -95,6 +142,21 @@ def open_db(path):
     return conn
 
 
+def close_db():
+    global DB
+    with LOCK:
+        if DB is not None:
+            try:
+                DB.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            except sqlite3.Error:
+                pass
+            try:
+                DB.close()
+            except sqlite3.Error:
+                pass
+            DB = None
+
+
 def q(sql, args=()):
     return DB.execute(sql, args).fetchall()
 
@@ -109,7 +171,15 @@ def run(sql, args=()):
 
 
 def log_event(level, msg):          # call while holding LOCK
+    if DB is None:
+        return
     run("INSERT INTO events(ts, level, msg) VALUES(?,?,?)", (now(), level, msg))
+
+
+def recent_events(limit=50):        # call while holding LOCK
+    n = max(1, min(200, int(limit)))
+    rows = q("SELECT id, ts, level, msg FROM events ORDER BY id DESC LIMIT ?", (n,))
+    return [{"id": r[0], "ts": r[1], "level": r[2], "msg": r[3]} for r in reversed(rows)]
 
 
 def token_hash(token):
@@ -161,17 +231,19 @@ def janitor_pass():
                 break
             run("DELETE FROM cache WHERE k=?", (row[0],))
             total -= row[1]
-    for ip in list(PIN_HITS):
-        PIN_HITS[ip] = [x for x in PIN_HITS[ip] if t - x < 60]
-        if not PIN_HITS[ip]:
-            del PIN_HITS[ip]
-    while len(PIN_HITS) > 1000:
-        PIN_HITS.popitem(last=False)
+        for ip in list(PIN_HITS):
+            PIN_HITS[ip] = [x for x in PIN_HITS[ip] if t - x < 60]
+            if not PIN_HITS[ip]:
+                del PIN_HITS[ip]
+        for pid in list(PEERS):
+            if t - PEERS[pid]["seen"] > PEER_TTL_SECONDS:
+                del PEERS[pid]
+        while len(PIN_HITS) > 1000:
+            PIN_HITS.popitem(last=False)
 
 
 def janitor_loop():
-    while True:
-        time.sleep(JANITOR_SECONDS)
+    while not STOP_EVENT.wait(JANITOR_SECONDS):
         try:
             janitor_pass()
         except sqlite3.Error:
@@ -179,9 +251,10 @@ def janitor_loop():
 
 
 def watchdog_loop():
-    while True:
+    while not STOP_EVENT.is_set():
         started = time.monotonic()
-        time.sleep(WATCHDOG_SECONDS)
+        if STOP_EVENT.wait(WATCHDOG_SECONDS):
+            break
         lag = max(0.0, time.monotonic() - started - WATCHDOG_SECONDS)
         STATS["lag_ms"] = round(lag * 1000, 1)
         if lag > LAG_WARN_SECONDS:
@@ -189,15 +262,18 @@ def watchdog_loop():
                 log_event("warn", "relay scheduling stalled for %.1f s" % lag)
 
 
-# ----- configuration, page, network -------------------------------------------------
+# ----- configuration, STUN/TURN, page, network -------------------------------------
 
 def load_config(path):
-    global ICE_STATIC, TURN
+    global ICE_STATIC, TURN, CFG_BUILTIN_STUN, CFG_BUILTIN_TURN, CFG_STUN_PORT
+    global CFG_TUNNEL_ENABLED, CFG_TUNNEL_TOKEN, CFG_TUNNEL_HOSTNAME, PEERJS_CFG
     if not os.path.isfile(path):
         return
     try:
         with open(path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
+        if not isinstance(cfg, dict):
+            raise ValueError("config must be a JSON object")
         servers = cfg.get("ice_servers", DEFAULT_ICE)
         if not isinstance(servers, list) or not all(
                 isinstance(e, dict) and isinstance(e.get("urls"), (str, list)) for e in servers):
@@ -209,19 +285,203 @@ def load_config(path):
                     and isinstance(ttl, int) and ttl >= 60):
                 raise ValueError('"turn" needs urls (list), secret (16+ characters) and ttl (seconds)')
             TURN = {"urls": urls, "secret": secret, "ttl": ttl}
+        if "builtin_stun" in cfg:
+            if not isinstance(cfg["builtin_stun"], bool):
+                raise ValueError('"builtin_stun" must be true or false')
+            CFG_BUILTIN_STUN = cfg["builtin_stun"]
+        if "builtin_turn" in cfg:
+            if not isinstance(cfg["builtin_turn"], bool):
+                raise ValueError('"builtin_turn" must be true or false')
+            CFG_BUILTIN_TURN = cfg["builtin_turn"]
+        if "stun_port" in cfg:
+            sp = cfg["stun_port"]
+            if not isinstance(sp, int) or isinstance(sp, bool) or not (0 <= sp <= 65535):
+                raise ValueError('"stun_port" must be an integer between 0 and 65535')
+            CFG_STUN_PORT = sp
+        if "cloudflare_tunnel" in cfg:
+            ct = cfg["cloudflare_tunnel"]
+            if not isinstance(ct, dict):
+                raise ValueError('"cloudflare_tunnel" must be a JSON object')
+            if "enabled" in ct:
+                if not isinstance(ct["enabled"], bool):
+                    raise ValueError('"cloudflare_tunnel.enabled" must be true or false')
+                CFG_TUNNEL_ENABLED = ct["enabled"]
+            if "token" in ct:
+                if not isinstance(ct["token"], str):
+                    raise ValueError('"cloudflare_tunnel.token" must be a string')
+                CFG_TUNNEL_TOKEN = ct["token"].strip()
+            if "hostname" in ct:
+                if not isinstance(ct["hostname"], str):
+                    raise ValueError('"cloudflare_tunnel.hostname" must be a string')
+                CFG_TUNNEL_HOSTNAME = ct["hostname"].strip()
+        if "peerjs" in cfg:
+            pj = cfg["peerjs"]
+            if not isinstance(pj, dict):
+                raise ValueError('"peerjs" must be a JSON object')
+            merged = dict(PEERJS_CFG)
+            if "host" in pj:
+                if not isinstance(pj["host"], str) or not pj["host"].strip():
+                    raise ValueError('"peerjs.host" must be a non-empty string')
+                merged["host"] = pj["host"].strip()
+            if "port" in pj:
+                pp = pj["port"]
+                if not isinstance(pp, int) or isinstance(pp, bool) or not (1 <= pp <= 65535):
+                    raise ValueError('"peerjs.port" must be an integer between 1 and 65535')
+                merged["port"] = pp
+            if "path" in pj:
+                if not isinstance(pj["path"], str):
+                    raise ValueError('"peerjs.path" must be a string')
+                merged["path"] = pj["path"].strip() or "/"
+            if "secure" in pj:
+                if not isinstance(pj["secure"], bool):
+                    raise ValueError('"peerjs.secure" must be true or false')
+                merged["secure"] = pj["secure"]
+            PEERJS_CFG = merged
         ICE_STATIC = servers
     except (OSError, ValueError) as exc:
         raise SystemExit("%s is not valid: %s" % (CONFIG_NAME, exc))
 
 
-def ice_for_client():
-    """Static servers plus a short-lived TURN login (coturn REST-API style) computed from the local secret."""
+def start_builtin_stun_turn(enable_stun, enable_turn, stun_port):
+    global BUILTIN_STUN_TURN
+    if not (enable_stun or enable_turn):
+        return None
+    if TURN is not None:
+        # External coturn is configured; only run built-in STUN if requested
+        if not enable_stun:
+            return None
+        enable_turn = False
+    if builtin_ice is None:
+        return None
+
+    def primary_ip():
+        addrs = lan_addresses()
+        return addrs[0] if addrs else "127.0.0.1"
+
+    try:
+        srv = builtin_ice.LocalStunTurnServer(
+            bind_host="0.0.0.0",
+            port=stun_port,
+            enable_turn=enable_turn,
+            advertised_ip_fn=primary_ip,
+        ).start()
+        BUILTIN_STUN_TURN = srv
+        return srv
+    except OSError as exc:
+        with LOCK:
+            log_event("warn", "built-in STUN/TURN could not start: %s" % exc)
+        return None
+
+
+def stop_builtin_stun_turn():
+    global BUILTIN_STUN_TURN
+    if BUILTIN_STUN_TURN is not None:
+        BUILTIN_STUN_TURN.stop()
+        BUILTIN_STUN_TURN = None
+
+
+def tunnel_status():
+    if TUNNEL is not None:
+        return TUNNEL.status()
+    hint = peerstream_tunnel.install_hint() if peerstream_tunnel is not None else "install cloudflared"
+    installed = bool(peerstream_tunnel is not None and peerstream_tunnel.find_cloudflared())
+    return {
+        "enabled": False, "installed": installed, "running": False,
+        "mode": "named" if CFG_TUNNEL_TOKEN else "quick",
+        "url": None, "peer_url": None, "clean_url": None,
+        "error": None, "install_hint": hint,
+    }
+
+
+def _on_tunnel_url(url):
+    print("  Cloudflare Tunnel (two-way): %s/peer" % url)
+    print("  Cloudflare Clean Feed (OBS): %s/peer?clean=1" % url)
+    sys.stdout.flush()
+
+
+def _on_tunnel_log(level, msg):
+    with LOCK:
+        log_event(level, msg)
+
+
+def start_tunnel(token="", hostname=""):
+    global TUNNEL
+    if peerstream_tunnel is None:
+        return {"enabled": False, "installed": False, "running": False, "mode": "quick",
+                "url": None, "peer_url": None, "clean_url": None,
+                "error": "peerstream_tunnel.py is missing", "install_hint": "restore peerstream_tunnel.py"}
+    eff_token = (token or CFG_TUNNEL_TOKEN or "").strip()
+    eff_hostname = (hostname or CFG_TUNNEL_HOSTNAME or "").strip()
+    if TUNNEL is not None and TUNNEL.running:
+        return TUNNEL.status()
+    TUNNEL = peerstream_tunnel.CloudflareTunnelManager(
+        PORT, token=eff_token, hostname=eff_hostname,
+        on_url=_on_tunnel_url, on_log=_on_tunnel_log,
+    )
+    TUNNEL.start()
+    return TUNNEL.status()
+
+
+def stop_tunnel():
+    global TUNNEL
+    if TUNNEL is not None:
+        TUNNEL.stop()
+    return tunnel_status()
+
+
+def ice_host_for_request(host_header, client_ip):
+    """Pick the reachable IP the requesting browser should use for built-in STUN/TURN."""
+    addrs = lan_addresses()
+    preferred = addrs[0] if addrs else "127.0.0.1"
+    if host_header:
+        host = host_header.split(":", 1)[0].strip("[]")
+        if host.lower() == "localhost" or host == "127.0.0.1":
+            # Prefer the LAN IP if available so sender/receiver host candidates match cleanly
+            return preferred
+        try:
+            ip = ipaddress.IPv4Address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local:
+                return host
+        except ValueError:
+            pass
+    if client_ip in LOOPBACK:
+        return preferred
+    return preferred
+
+
+def ice_for_client(host_ip=None):
+    """Static servers plus built-in or external short-lived TURN login (coturn REST-API style)."""
     servers = list(ICE_STATIC)
+    if BUILTIN_STUN_TURN and BUILTIN_STUN_TURN.running:
+        target = host_ip
+        if not target:
+            addrs = lan_addresses()
+            target = addrs[0] if addrs else "127.0.0.1"
+        servers.extend(BUILTIN_STUN_TURN.ice_servers(target))
     if TURN:
         user = "%d:peerstream" % (int(now()) + TURN["ttl"])
         cred = base64.b64encode(hmac.new(TURN["secret"].encode(), user.encode(), hashlib.sha1).digest()).decode()
         servers.append({"urls": TURN["urls"], "username": user, "credential": cred})
     return servers
+
+
+def stun_turn_status():
+    if BUILTIN_STUN_TURN and BUILTIN_STUN_TURN.running:
+        st = BUILTIN_STUN_TURN.status()
+        st["mode"] = "external-turn+builtin-stun" if TURN else "builtin"
+        st["external_turn"] = TURN is not None
+        return st
+    if TURN is not None:
+        return {
+            "running": False, "mode": "external-turn", "external_turn": True,
+            "stun_port": None, "turn_enabled": True, "turn_udp_port": None, "turn_tcp_port": None,
+            "active_allocations": 0, "bytes_relayed": 0,
+        }
+    return {
+        "running": False, "mode": "disabled", "external_turn": False,
+        "stun_port": None, "turn_enabled": False, "turn_udp_port": None, "turn_tcp_port": None,
+        "active_allocations": 0, "bytes_relayed": 0,
+    }
 
 
 def load_page(folder):
@@ -244,6 +504,17 @@ def load_page(folder):
     global VENDOR_JS
     VENDOR_JS = vendor
     return text
+
+
+def load_peer_page(folder):
+    path = os.path.join(folder, PEER_PAGE_NAME)
+    if not os.path.isfile(path):
+        return b""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().encode("utf-8")
+    except OSError:
+        return b""
 
 
 SENDER_BLOCK = re.compile(r"<!--@sender-->.*?<!--@/sender-->", re.S)
@@ -300,23 +571,91 @@ def route_device(text):
 VPN_DEVICE = re.compile(r"^(tun|tap|wg|tailscale|nordlynx|proton|mullvad|utun|ipsec)", re.I)
 
 
-def ufw_hint(conf_text, lan_ip, port):
+def ufw_hint(conf_text, lan_ip, port, stun_port=None):
     """Firewall guidance when UFW is enabled, limited to the local subnet. Returns text or None."""
     if not conf_text or not lan_ip or not re.search(r"^ENABLED=yes", conf_text, re.M):
         return None
     subnet = ".".join(lan_ip.split(".")[:3]) + ".0/24"
-    return ("UFW firewall is on. To let the other PC connect, allow only your local network (not the internet):\n"
-            "    sudo ufw allow from %s to any port %d proto tcp\n"
-            "    sudo ufw allow from %s to any proto udp" % (subnet, port, subnet))
+    lines = [
+        "UFW firewall is on. To let the other PC connect, allow only your local network (not the internet):",
+        "    sudo ufw allow from %s to any port %d proto tcp" % (subnet, port),
+    ]
+    if stun_port:
+        lines.append("    sudo ufw allow from %s to any port %d proto tcp" % (subnet, stun_port))
+    lines.append("    sudo ufw allow from %s to any proto udp" % subnet)
+    return "\n".join(lines)
+
+
+def firewalld_hint(active_text, lan_ip, port, stun_port=None):
+    """Firewall guidance when firewalld is active, limited to the local subnet. Returns text or None."""
+    if not active_text or not lan_ip or active_text.strip() != "running":
+        return None
+    subnet = ".".join(lan_ip.split(".")[:3]) + ".0/24"
+    rules = [
+        "firewalld is active. To let the other PC connect on your local network only:",
+        "    sudo firewall-cmd --permanent --add-rich-rule='rule family=\"ipv4\" source address=\"%s\" port port=\"%d\" protocol=\"tcp\" accept'" % (subnet, port),
+    ]
+    if stun_port:
+        rules.append("    sudo firewall-cmd --permanent --add-rich-rule='rule family=\"ipv4\" source address=\"%s\" port port=\"%d\" protocol=\"tcp\" accept'" % (subnet, stun_port))
+    rules.append("    sudo firewall-cmd --permanent --add-rich-rule='rule family=\"ipv4\" source address=\"%s\" protocol=\"udp\" accept'" % subnet)
+    rules.append("    sudo firewall-cmd --reload")
+    return "\n".join(rules)
 
 
 def platform_warnings():
     warnings = []
     if os.name == "nt":
-        if run_powershell("(Get-NetConnectionProfile | Select-Object -First 1).NetworkCategory") == "Public":
-            warnings.append("This network is Public. Set it to Private so the other computer can reach this PC.")
-        route = run_powershell("(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric "
-                               "| Select-Object -First 1 | Get-NetAdapter).InterfaceDescription")
+        # Match the active network profile by the actual outgoing LAN IP (avoids virtual/WSL adapters).
+        addrs = lan_addresses()
+        primary_ip = addrs[0] if addrs else ""
+        if primary_ip:
+            cat = run_powershell(
+                "$ip = Get-NetIPAddress -IPAddress '%s' -ErrorAction SilentlyContinue | Select-Object -First 1; "
+                "if ($ip) { (Get-NetConnectionProfile -InterfaceIndex $ip.InterfaceIndex -ErrorAction SilentlyContinue).NetworkCategory }"
+                % primary_ip
+            )
+        else:
+            cat = ""
+        if not cat:
+            cat = run_powershell(
+                "$r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
+                "Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1; "
+                "if ($r) { (Get-NetConnectionProfile -InterfaceIndex $r.InterfaceIndex -ErrorAction SilentlyContinue).NetworkCategory }"
+            )
+        if cat.strip().lower() == "public":
+            warnings.append("Your active network is set to Public. Set it to Private in Windows Settings so the other PC can reach this PC.")
+
+        # Check Windows Firewall for missing Private inbound rules on HTTP (8765) / STUN-TURN (3478)
+        fw_out = run_powershell(
+            "$rules = Get-NetFirewallRule -Direction Inbound -Enabled True -Action Allow -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.Profile -match 'Private|Any' }; "
+            "$has8765 = $false; $has3478u = $false; $has3478t = $false; "
+            "foreach ($r in $rules) { "
+            "  $p = $r | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue; "
+            "  if ($p.Protocol -eq 'TCP' -and ($p.LocalPort -contains '%d' -or $p.LocalPort -eq 'Any')) { "
+            "    if ($r.DisplayName -match 'PeerStream' -or $p.LocalPort -contains '%d') { $has8765 = $true } "
+            "  } "
+            "  if ($p.Protocol -eq 'UDP' -and ($p.LocalPort -contains '%d' -or $p.LocalPort -eq 'Any')) { "
+            "    if ($r.DisplayName -match 'PeerStream' -or $p.LocalPort -contains '%d') { $has3478u = $true } "
+            "  } "
+            "  if ($p.Protocol -eq 'TCP' -and ($p.LocalPort -contains '%d' -or $p.LocalPort -eq 'Any')) { "
+            "    if ($r.DisplayName -match 'PeerStream' -or $p.LocalPort -contains '%d') { $has3478t = $true } "
+            "  } "
+            "}; "
+            "\"8765=$has8765;3478u=$has3478u;3478t=$has3478t\""
+            % (PORT, PORT, CFG_STUN_PORT, CFG_STUN_PORT, CFG_STUN_PORT, CFG_STUN_PORT)
+        )
+        if fw_out and ("8765=False" in fw_out or "3478u=False" in fw_out or "3478t=False" in fw_out):
+            warnings.append(
+                "Windows Firewall is missing Private inbound rules for PeerStream (TCP %d / STUN-TURN %d). "
+                "Run fix_firewall_windows.bat as Administrator on both PCs." % (PORT, CFG_STUN_PORT)
+            )
+
+        route = run_powershell(
+            "(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
+            "Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1 | "
+            "Get-NetAdapter -ErrorAction SilentlyContinue).InterfaceDescription"
+        )
         if re.search(r"vpn|wireguard|tunnel|tap-windows|nord|proton|mullvad|tailscale", route or "", re.I):
             warnings.append("All traffic goes through a VPN adapter (%s). Pause the VPN while streaming." % route)
     elif sys.platform.startswith("linux"):
@@ -391,6 +730,8 @@ class PooledServer(ThreadingHTTPServer):
     def _run_request(self, request, client_address):
         try:
             self.finish_request(request, client_address)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
+            pass
         except Exception as exc:
             with LOCK:
                 log_event("error", "request failed: %s" % type(exc).__name__)
@@ -410,28 +751,40 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, status, body, ctype):
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
 
     def _json(self, status, obj):
         self._send(status, json.dumps(obj).encode("utf-8"), "application/json")
 
     def _local(self):
-        return self.client_address[0] in LOOPBACK
+        if self.client_address[0] not in LOOPBACK:
+            return False
+        # Requests arriving through Cloudflare Tunnel originate from 127.0.0.1 locally,
+        # so treat any request carrying proxy/tunnel headers as remote.
+        if self.headers.get("Cf-Connecting-Ip") or self.headers.get("Cf-Ray") or self.headers.get("X-Forwarded-For"):
+            return False
+        return True
 
     def _body(self):
         length = self.headers.get("Content-Length")
         if length is None:
             raise ValueError("Content-Length is required")
         n = int(length)
-        if n < 0 or n > MAX_BODY:
-            raise ValueError("body too large")
+        if n < 0:
+            raise ValueError("invalid Content-Length")
+        if n > MAX_BODY:
+            raise BodyTooLarge("body too large")
         data = json.loads(self.rfile.read(n) or b"{}")
         if not isinstance(data, dict):
             raise ValueError("expected a JSON object")
@@ -450,8 +803,14 @@ class Handler(BaseHTTPRequestHandler):
         STATS["requests"] += 1
         url = urlparse(self.path)
         path, parts = url.path, url.path.strip("/").split("/")
+        if path == "/favicon.ico":
+            return self._send(204, b"", "image/x-icon")
         if path in ("/", "/receiver"):
             return self._send(200, PAGE["receiver"], "text/html; charset=utf-8")
+        if path in ("/peer", "/virtual"):
+            if not PEER_PAGE:
+                return self._json(404, {"error": "Two-way PeerJS page (%s) not found." % PEER_PAGE_NAME})
+            return self._send(200, PEER_PAGE, "text/html; charset=utf-8")
         if path == "/share":
             if not self._local():
                 return self._json(403, {"error": "The sender page opens only on the sending PC (http://localhost:%d/share)." % PORT})
@@ -459,12 +818,44 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             return self._json(200, health())
         if path == "/api/info":
-            return self._json(200, {"protocol": PROTOCOL, "relay_id": RELAY_ID, "port": PORT,
-                                    "addresses": lan_addresses(), "ice_servers": ice_for_client(),
-                                    "lease_seconds": LEASE_SECONDS, "warnings": WARNINGS})
+            refresh_warnings_if_stale()
+            host_ip = ice_host_for_request(self.headers.get("Host", ""), self.client_address[0])
+            return self._json(200, {
+                "protocol": PROTOCOL, "relay_id": RELAY_ID, "port": PORT,
+                "is_local": self._local(),
+                "addresses": lan_addresses(), "ice_servers": ice_for_client(host_ip),
+                "stun_turn": stun_turn_status(),
+                "tunnel": tunnel_status(),
+                "peerjs": PEERJS_CFG,
+                "lease_seconds": LEASE_SECONDS, "warnings": WARNINGS,
+            })
         if path == "/api/discover":
             with LOCK:
                 return self._json(200, {"session_id": discover(), "relay_id": RELAY_ID})
+        if path == "/api/peer/discover":
+            t = now()
+            with LOCK:
+                for pid in list(PEERS):
+                    if t - PEERS[pid]["seen"] > PEER_TTL_SECONDS:
+                        del PEERS[pid]
+                live_peers = sorted(PEERS.values(), key=lambda p: (not p["is_host"], -p["seen"]))
+                host = next((p for p in live_peers if p["is_host"]), None)
+                return self._json(200, {
+                    "relay_id": RELAY_ID,
+                    "is_local": self._local(),
+                    "host": host,
+                    "peers": [{"peer_id": p["peer_id"], "label": p["label"], "sharing": p["sharing"], "is_host": p["is_host"]} for p in live_peers],
+                })
+        if path == "/api/sender/events":
+            if not self._local():
+                return self._json(403, {"error": "only the sending PC can read relay events"})
+            qs = parse_qs(url.query)
+            try:
+                limit = int((qs.get("limit") or ["50"])[0])
+            except ValueError:
+                limit = 50
+            with LOCK:
+                return self._json(200, {"events": recent_events(limit)})
         if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
             return self._open("GET", parts[2], parts[3], None, url.query)
         if len(parts) == 5 and parts[:3] == ["api", "sender", "sessions"]:
@@ -477,15 +868,62 @@ class Handler(BaseHTTPRequestHandler):
         parts = url.path.strip("/").split("/")
         try:
             body = self._body()
+        except BodyTooLarge as exc:
+            return self._json(413, {"error": str(exc)})
         except (ValueError, json.JSONDecodeError) as exc:
             return self._json(400, {"error": "invalid request body: %s" % exc})
         if url.path == "/api/sender/sessions":
             return self._register()
+        if url.path == "/api/tunnel/start":
+            if not self._local():
+                return self._json(403, {"error": "only the host PC can start the Cloudflare Tunnel"})
+            st = start_tunnel(str(body.get("token") or ""), str(body.get("hostname") or ""))
+            return self._json(200 if st.get("running") or not st.get("error") else 503, st)
+        if url.path == "/api/tunnel/stop":
+            if not self._local():
+                return self._json(403, {"error": "only the host PC can stop the Cloudflare Tunnel"})
+            return self._json(200, stop_tunnel())
+        if url.path == "/api/peer/announce":
+            return self._peer_announce(body)
         if len(parts) == 4 and parts[:2] == ["api", "sessions"]:
             return self._open("POST", parts[2], parts[3], body, url.query)
         if len(parts) == 5 and parts[:3] == ["api", "sender", "sessions"]:
             return self._sender("POST", parts[3], parts[4], body, url.query)
         return self._json(404, {"error": "not found"})
+
+    # ----- two-way PeerJS auto-discovery -----
+
+    def _peer_announce(self, body):
+        body = body or {}
+        peer_id = str(body.get("peer_id") or "").strip()
+        if not PEER_ID_RE.match(peer_id):
+            return self._json(400, {"error": "bad peer id"})
+        label = str(body.get("label") or peer_id).strip()[:64]
+        key = str(body.get("key") or "").strip()[:64]
+        sharing = bool(body.get("sharing", False))
+        # Only a true loopback (non-proxied) browser can register as the host PC.
+        is_host = bool(self._local() and body.get("is_host", True))
+        t = now()
+        with LOCK:
+            for pid in list(PEERS):
+                if t - PEERS[pid]["seen"] > PEER_TTL_SECONDS:
+                    del PEERS[pid]
+            if is_host:
+                for p in PEERS.values():
+                    if p["peer_id"] != peer_id:
+                        p["is_host"] = False
+            PEERS[peer_id] = {
+                "peer_id": peer_id,
+                "label": label,
+                "key": key,
+                "sharing": sharing,
+                "is_host": is_host,
+                "seen": t,
+            }
+            if len(PEERS) > 32:
+                oldest = min(PEERS.values(), key=lambda p: p["seen"])["peer_id"]
+                del PEERS[oldest]
+        return self._json(200, {"ok": True, "is_host": is_host, "relay_id": RELAY_ID})
 
     # ----- receiver endpoints (LAN) -----
 
@@ -518,7 +956,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not pake:
                     return self._json(200, {"X": None})
                 return self._json(200, {"X": pake["X"], "salt": pake["salt"], "attempts": pake["attempts"],
-                                        "locked": pake["locked"]})
+                                        "max_attempts": MAX_PIN_ATTEMPTS, "locked": pake["locked"]})
             if action == "pake-reply" and method == "POST":
                 pake = s["data"].get("pake")
                 if not pake or pake["locked"]:
@@ -588,7 +1026,8 @@ class Handler(BaseHTTPRequestHandler):
             if action == "heartbeat" and method == "POST":
                 session_save(s)
                 return self._json(200, {"ok": True, "relay_id": RELAY_ID, "lease_seconds": LEASE_SECONDS,
-                                        "receiver_state": s["rx_state"], "receiver_seen": s["rx_seen"]})
+                                        "receiver_state": s["rx_state"], "receiver_seen": s["rx_seen"],
+                                        "stun_turn": stun_turn_status()})
             if action == "stop" and method == "POST":
                 run("DELETE FROM sessions WHERE sid=?", (sid,))
                 log_event("info", "sending session stopped")
@@ -612,6 +1051,7 @@ class Handler(BaseHTTPRequestHandler):
                 if (body or {}).get("ok") is True:
                     pake["reply"] = None
                     pake["attempts"] = 0
+                    log_event("info", "receiving PC paired successfully")
                 else:
                     pake["reply"] = None
                     pake["attempts"] += 1
@@ -633,9 +1073,13 @@ class Handler(BaseHTTPRequestHandler):
             if action == "resume" and method == "GET":
                 session_save(s)
                 return self._json(200, {"resume": s["data"].get("resume")})
-            if action == "stats" and method == "POST":
-                cache_set("stats:" + sid, (body or {}).get("stats", {}), 120)
-                return self._json(200, {"ok": True})
+            if action == "stats":
+                if method == "POST":
+                    cache_set("stats:" + sid, (body or {}).get("stats", {}), 120)
+                    return self._json(200, {"ok": True})
+                if method == "GET":
+                    session_save(s)
+                    return self._json(200, {"stats": cache_get("stats:" + sid) or {}})
         return self._json(404, {"error": "not found"})
 
     def _store_offer(self, s, b):             # call while holding LOCK
@@ -681,84 +1125,204 @@ def health():
         live = one("SELECT COUNT(*) FROM sessions WHERE seen >= ?", (now() - LEASE_SECONDS,))[0]
         events = one("SELECT COUNT(*) FROM events")[0]
         cache_rows = one("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM cache")
-    return {"ok": True, "protocol": PROTOCOL, "relay_id": RELAY_ID,
-            "uptime_s": round(now() - STATS["started"], 1), "lag_ms": STATS["lag_ms"],
-            "live_sessions": live, "events": events, "cache_entries": cache_rows[0],
-            "cache_bytes": cache_rows[1], "rejected_connections": STATS["rejected"],
-            "requests": STATS["requests"], "max_connections": MAX_CONNECTIONS}
+    return {
+        "ok": True, "protocol": PROTOCOL, "relay_id": RELAY_ID,
+        "uptime_s": round(now() - STATS["started"], 1), "lag_ms": STATS["lag_ms"],
+        "live_sessions": live, "events": events, "cache_entries": cache_rows[0],
+        "cache_bytes": cache_rows[1], "rejected_connections": STATS["rejected"],
+        "requests": STATS["requests"], "max_connections": MAX_CONNECTIONS,
+        "stun_turn": stun_turn_status(),
+        "tunnel": tunnel_status(),
+    }
 
 
-def make_server():
-    return PooledServer(("0.0.0.0", PORT), Handler)
+def make_server(bind_host="0.0.0.0"):
+    return PooledServer((bind_host, PORT), Handler)
 
 
-def main():
-    global DB, PORT, WARNINGS, PAGE
-    if hasattr(signal, "SIGHUP"):
-        # Closing the terminal must not stop a stream in progress. Stop the relay with Ctrl+C in its window.
-        signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    here = os.path.dirname(os.path.abspath(__file__))
-    ap = argparse.ArgumentParser(description="PeerStream relay (protocol %d)" % PROTOCOL)
-    ap.add_argument("--port", type=int, default=8765)
-    args = ap.parse_args()
-    PORT = args.port
-    template = load_page(here)
-    load_config(os.path.join(here, CONFIG_NAME))
-    PAGE = {"receiver": render_page(template, "receiver"), "sender": render_page(template, "sender")}
-    DB = open_db(os.path.join(here, DB_NAME))
-    try:
-        server = make_server()
-    except OSError:
-        print("PeerStream is already running on port %d, or another program uses that port." % PORT)
-        print("Close the other PeerStream window (or press Ctrl+C in it), then start this again.")
-        return 1
-    with LOCK:
-        log_event("info", "relay %s started on port %d" % (RELAY_ID, PORT))
-    WARNINGS = platform_warnings()
-    threading.Thread(target=janitor_loop, daemon=True).start()
-    threading.Thread(target=watchdog_loop, daemon=True).start()
-    print("PeerStream relay %s is running (protocol %d). Database: %s" % (RELAY_ID, PROTOCOL, DB_NAME))
-    print("  Sending PC page:        http://localhost:%d/share" % PORT)
-    addresses = lan_addresses()
-    for ip in addresses:
-        print("  Receiving PC page:      http://%s:%d/" % (ip, PORT))
-    if not addresses:
-        print("  No LAN address found. Check Wi-Fi or Ethernet.")
-    for warning in WARNINGS:
-        print("  WARNING: " + warning)
+def print_linux_firewall_hints(lan_ip, port, stun_port):
+    if not sys.platform.startswith("linux"):
+        return
     try:
         with open("/etc/ufw/ufw.conf", encoding="utf-8") as f:
             ufw_conf = f.read()
     except OSError:
         ufw_conf = ""
-    hint = ufw_hint(ufw_conf, addresses[0] if addresses else None, PORT)
+    hint = ufw_hint(ufw_conf, lan_ip, port, stun_port=stun_port)
     if hint:
         print(hint)
+    try:
+        fw_out = subprocess.run(["firewall-cmd", "--state"], capture_output=True, text=True, timeout=3).stdout
+    except Exception:
+        fw_out = ""
+    fhint = firewalld_hint(fw_out, lan_ip, port, stun_port=stun_port)
+    if fhint:
+        print(fhint)
+
+
+def refresh_warnings_if_stale():
+    global WARNINGS_CHECKED_AT
+    t = time.monotonic()
+    if t - WARNINGS_CHECKED_AT < WARNINGS_TTL_SECONDS:
+        return
+    WARNINGS_CHECKED_AT = t
+    threading.Thread(target=load_warnings_async, daemon=True).start()
+
+
+def load_warnings_async():
+    global WARNINGS, WARNINGS_CHECKED_AT
+    WARNINGS_CHECKED_AT = time.monotonic()
+    try:
+        found = platform_warnings()
+    except Exception:
+        found = []
+    with LOCK:
+        if found != WARNINGS:
+            WARNINGS = found
+            for warning in found:
+                log_event("warn", warning)
+    for warning in found:
+        print("  WARNING: " + warning)
+
+
+def main():
+    global DB, PORT, WARNINGS, PAGE, PEER_PAGE, ACTIVE_SERVER
+    STOP_EVENT.clear()
+    if hasattr(signal, "SIGHUP"):
+        # Closing the terminal must not stop a stream in progress. Stop the relay with Ctrl+C in its window.
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    here = app_root()
+    assets = bundle_root()
+    ap = argparse.ArgumentParser(description="PeerStream relay (protocol %d)" % PROTOCOL)
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--db", default=None, help="Path to SQLite database (default: peerstream.db)")
+    ap.add_argument("--stun-port", type=int, default=None, help="UDP/TCP port for built-in STUN/TURN (default: 3478)")
+    ap.add_argument("--no-stun", action="store_true", help="Disable built-in STUN server")
+    ap.add_argument("--no-turn", action="store_true", help="Disable built-in TURN server")
+    ap.add_argument("--tunnel", action="store_true", help="Start a Cloudflare Quick Tunnel for HTTPS access")
+    ap.add_argument("--no-tunnel", action="store_true", help="Disable Cloudflare Tunnel even if enabled in config")
+    ap.add_argument("--tunnel-token", default=None, help="Cloudflare Named Tunnel token")
+    ap.add_argument("--tunnel-hostname", default=None, help="Public HTTPS hostname for Named Tunnel")
+    ap.add_argument("--mode", choices=["classic", "peer"], default=None, help="Page to open automatically (classic=/share, peer=/peer)")
+    ap.add_argument("--no-open", action="store_true", help="Do not open the sending page in a browser")
+    args = ap.parse_args()
+
+    PORT = args.port
+    template = load_page(assets)
+    load_config(os.path.join(here, CONFIG_NAME))
+    PAGE = {"receiver": render_page(template, "receiver"), "sender": render_page(template, "sender")}
+    PEER_PAGE = load_peer_page(assets)
+    db_path = args.db if args.db else os.path.join(here, DB_NAME)
+    DB = open_db(db_path)
+
+    try:
+        server = make_server(args.host)
+        ACTIVE_SERVER = server
+    except OSError:
+        close_db()
+        print("PeerStream is already running on port %d, or another program uses that port." % PORT)
+        print("Close the other PeerStream window (or press Ctrl+C in it), then start this again.")
+        return 1
+
+    enable_stun = CFG_BUILTIN_STUN and not args.no_stun
+    enable_turn = CFG_BUILTIN_TURN and not args.no_turn
+    stun_port = CFG_STUN_PORT if args.stun_port is None else args.stun_port
+    st_srv = start_builtin_stun_turn(enable_stun, enable_turn, stun_port)
+
+    want_tunnel = (args.tunnel or bool(args.tunnel_token) or CFG_TUNNEL_ENABLED) and not args.no_tunnel
+    if os.environ.get("PEERSTREAM_NO_TUNNEL") == "1":
+        want_tunnel = False
+    if want_tunnel:
+        st = start_tunnel(args.tunnel_token or "", args.tunnel_hostname or "")
+        if st.get("error"):
+            print("  Cloudflare Tunnel:      %s" % st["error"])
+
+    def handle_sigterm(signum, frame):
+        STOP_EVENT.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, handle_sigterm)
+
+    with LOCK:
+        log_event("info", "relay %s started on port %d" % (RELAY_ID, PORT))
+        if st_srv and st_srv.running:
+            mode = "STUN+TURN" if st_srv.enable_turn else "STUN"
+            log_event("info", "built-in %s listening on UDP %d%s" % (
+                mode, st_srv.port, (" / TCP %d" % st_srv.tcp_port) if st_srv.tcp_port else ""))
+        elif TURN is not None:
+            log_event("info", "external TURN server configured")
+
+    WARNINGS = []
+    threading.Thread(target=load_warnings_async, daemon=True).start()
+    threading.Thread(target=janitor_loop, daemon=True).start()
+    threading.Thread(target=watchdog_loop, daemon=True).start()
+
+    print("PeerStream relay %s is running (protocol %d). Database: %s" % (RELAY_ID, PROTOCOL, os.path.basename(db_path)))
+    print("  Sending PC page:        http://localhost:%d/share" % PORT)
+    if PEER_PAGE:
+        print("  Two-Way PeerJS page:    http://localhost:%d/peer" % PORT)
+    addresses = lan_addresses()
+    for ip in addresses:
+        print("  Receiving PC page:      http://%s:%d/" % (ip, PORT))
+        print("  Meld/OBS clean feed:    http://%s:%d/?clean=1" % (ip, PORT))
+        if PEER_PAGE:
+            print("  Two-Way PeerJS (LAN):   http://%s:%d/peer" % (ip, PORT))
+    if not addresses:
+        print("  No LAN address found. Check Wi-Fi or Ethernet.")
+    if st_srv and st_srv.running:
+        print("  Built-in STUN (UDP):    port %d (local LAN only)" % st_srv.port)
+        if st_srv.enable_turn:
+            print("  Built-in TURN (relay):  UDP %d / TCP %d (authenticated, LAN peers only)" % (st_srv.port, st_srv.tcp_port))
+    elif TURN is not None:
+        print("  External TURN:          configured via %s" % CONFIG_NAME)
+    elif builtin_ice is None and (enable_stun or enable_turn):
+        print("  Built-in STUN/TURN:     peerstream_stun_turn.py not found (direct LAN only)")
+    print_linux_firewall_hints(addresses[0] if addresses else None, PORT, st_srv.port if (st_srv and st_srv.running) else None)
     print("Keep this window open while you stream. Press Ctrl+C to stop.")
-    threading.Timer(1.0, open_sending_page, args=["http://localhost:%d/share" % PORT]).start()
+
+    open_mode = args.mode or ("peer" if (want_tunnel and PEER_PAGE) else "classic")
+    open_url = "http://localhost:%d/%s" % (PORT, "peer" if (open_mode == "peer" and PEER_PAGE) else "share")
+    no_open = args.no_open or os.environ.get("PEERSTREAM_NO_OPEN") == "1"
+    if not no_open:
+        threading.Timer(1.0, open_sending_page, args=[open_url]).start()
+
     failures = []
-    while True:
+    try:
+        while not STOP_EVENT.is_set():
+            try:
+                server.serve_forever()
+                return 0
+            except KeyboardInterrupt:
+                print("Stopped.")
+                return 0
+            except Exception as exc:              # unexpected failure in the server loop: restart it
+                with LOCK:
+                    log_event("error", "server loop failed (%s); restarting" % type(exc).__name__)
+                failures = [x for x in failures if time.time() - x < 300] + [time.time()]
+                if len(failures) > 5:
+                    print("The server failed repeatedly. Stopping. See the database events for details.")
+                    return 1
+                server.server_close()
+                time.sleep(1)
+                while not STOP_EVENT.is_set():     # keep trying to rebind rather than exiting on a busy port
+                    try:
+                        server = make_server(args.host)
+                        break
+                    except OSError:
+                        time.sleep(2)
+        return 0
+    finally:
+        STOP_EVENT.set()
+        ACTIVE_SERVER = None
+        stop_tunnel()
+        stop_builtin_stun_turn()
         try:
-            server.serve_forever()
-            return 0
-        except KeyboardInterrupt:
-            print("Stopped.")
-            return 0
-        except Exception as exc:              # unexpected failure in the server loop: restart it
-            with LOCK:
-                log_event("error", "server loop failed (%s); restarting" % type(exc).__name__)
-            failures = [x for x in failures if time.time() - x < 300] + [time.time()]
-            if len(failures) > 5:
-                print("The server failed repeatedly. Stopping. See the database events for details.")
-                return 1
             server.server_close()
-            time.sleep(1)
-            while True:                       # keep trying to rebind rather than exiting on a busy port
-                try:
-                    server = make_server()
-                    break
-                except OSError:
-                    time.sleep(2)
+        except OSError:
+            pass
+        close_db()
 
 
 if __name__ == "__main__":

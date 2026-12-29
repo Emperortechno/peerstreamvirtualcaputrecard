@@ -9,6 +9,9 @@ for needed in peerstream_relay.py peerstream_auto.html vendor/ps-crypto.js; do
     exit 1
   fi
 done
+if [ ! -f peerstream_stun_turn.py ]; then
+  echo "Note: peerstream_stun_turn.py is missing; built-in STUN/TURN will be unavailable."
+fi
 
 PY=""
 for candidate in python3 python; do
@@ -30,9 +33,14 @@ status=$?
 
 echo
 echo "The PeerStream relay has stopped (exit code $status). Read any message above."
-echo "If the desktop cannot connect, open the port in your firewall:"
-echo "  ufw:        sudo ufw allow 8765/tcp"
-echo "  firewalld:  sudo firewall-cmd --add-port=8765/tcp --permanent && sudo firewall-cmd --reload"
+echo "If the receiving PC cannot connect, allow ONLY your local subnet (replace 192.168.1.0/24):"
+echo "  ufw:        sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp"
+echo "              sudo ufw allow from 192.168.1.0/24 to any port 3478 proto tcp"
+echo "              sudo ufw allow from 192.168.1.0/24 to any proto udp"
+echo "  firewalld:  sudo firewall-cmd --permanent --add-rich-rule='rule family=\"ipv4\" source address=\"192.168.1.0/24\" port port=\"8765\" protocol=\"tcp\" accept'"
+echo "              sudo firewall-cmd --permanent --add-rich-rule='rule family=\"ipv4\" source address=\"192.168.1.0/24\" port port=\"3478\" protocol=\"tcp\" accept'"
+echo "              sudo firewall-cmd --permanent --add-rich-rule='rule family=\"ipv4\" source address=\"192.168.1.0/24\" protocol=\"udp\" accept'"
+echo "              sudo firewall-cmd --reload"
 if [ -t 0 ]; then
   read -r -p "Press Enter to close this window..." _
 fi

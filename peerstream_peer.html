@@ -1,0 +1,2290 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PeerStream Virtual — Two-Way PeerJS + WebRTC</title>
+  <style>
+    :root {
+      --bg: #050814;
+      --surface: #0d1424;
+      --surface-2: #111b30;
+      --border: #1e2d4a;
+      --border-bright: #2e436d;
+      --text: #e2e8f0;
+      --muted: #8fa3bf;
+      --indigo: #6366f1;
+      --indigo-h: #4f46e5;
+      --green: #10b981;
+      --green-h: #059669;
+      --red: #ef4444;
+      --red-h: #dc2626;
+      --amber: #f59e0b;
+      --slate: #29354d;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at top right, #0e1a3a 0%, var(--bg) 52%);
+      color: var(--text);
+      font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+
+    .wrap {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 16px 16px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--indigo);
+      box-shadow: 0 0 12px var(--indigo);
+    }
+
+    h1 {
+      font-size: 19px;
+      margin: 0;
+      letter-spacing: -0.01em;
+    }
+
+    h2 {
+      font-size: 15px;
+      margin: 0;
+      letter-spacing: -0.01em;
+    }
+
+    h3 {
+      font-size: 11.5px;
+      margin: 0;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .pill.ok {
+      color: #6ee7b7;
+      border-color: rgba(16, 185, 129, .35);
+      background: rgba(16, 185, 129, .1);
+    }
+
+    .pill.bad {
+      color: #fca5a5;
+      border-color: rgba(239, 68, 68, .35);
+      background: rgba(239, 68, 68, .1);
+    }
+
+    .pill.warn {
+      color: #fde68a;
+      border-color: rgba(245, 158, 11, .35);
+      background: rgba(245, 158, 11, .1);
+    }
+
+    .card {
+      background: rgba(13, 20, 36, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, .28);
+    }
+
+    .top-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 14px;
+    }
+
+    .dual-grid {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      gap: 14px;
+      align-items: start;
+    }
+
+    .grid3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .grid2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+
+    @media (max-width: 980px) {
+      .top-grid,
+      .dual-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .grid3 {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    select,
+    input[type=text],
+    input[type=password],
+    input[type=number] {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font: inherit;
+      width: 100%;
+      outline: none;
+      transition: border-color .15s;
+    }
+
+    select:focus,
+    input[type=text]:focus,
+    input[type=password]:focus,
+    input[type=number]:focus {
+      border-color: var(--indigo);
+    }
+
+    .check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: #cbd5e1;
+      cursor: pointer;
+    }
+
+    .check input {
+      accent-color: var(--indigo);
+      width: 15px;
+      height: 15px;
+    }
+
+    .btn {
+      border: 0;
+      border-radius: 10px;
+      padding: 9px 13px;
+      font: inherit;
+      font-weight: 600;
+      color: #fff;
+      cursor: pointer;
+      transition: filter .15s, opacity .15s, transform .08s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn:disabled {
+      opacity: .42;
+      cursor: not-allowed;
+    }
+
+    .btn-sm {
+      padding: 6px 10px;
+      font-size: 12px;
+      border-radius: 8px;
+    }
+
+    .btn-indigo {
+      background: var(--indigo-h);
+    }
+
+    .btn-red {
+      background: var(--red-h);
+    }
+
+    .btn-green {
+      background: var(--green-h);
+    }
+
+    .btn-slate {
+      background: var(--slate);
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .id-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .id-code {
+      flex: 1;
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 15px;
+      font-weight: 700;
+      color: #a5b4fc;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .url-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 8px;
+      font-size: 12px;
+    }
+
+    .url-label {
+      color: var(--muted);
+      min-width: 96px;
+      font-weight: 600;
+    }
+
+    .url-val {
+      flex: 1;
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      color: #c7d2fe;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .muted {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: pre-line;
+    }
+
+    .mono {
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+    }
+
+    .video-stage {
+      position: relative;
+      background: #000;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      aspect-ratio: 16 / 9;
+    }
+
+    video {
+      width: 100%;
+      height: 100%;
+      background: #000;
+      display: block;
+      object-fit: contain;
+    }
+
+    .stage-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      padding: 16px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .stage-overlay.hidden {
+      display: none !important;
+    }
+
+    .diag-overlay {
+      display: none;
+      position: absolute;
+      left: 10px;
+      top: 10px;
+      z-index: 6;
+      background: rgba(2, 6, 23, .84);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, .14);
+      padding: 8px 11px;
+      border-radius: 10px;
+      font: 11.5px/1.5 ui-monospace, Menlo, Consolas, monospace;
+      color: #e2e8f0;
+      max-width: calc(100% - 20px);
+    }
+
+    body.diag .diag-overlay {
+      display: block;
+    }
+
+    .rx-bar {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .rx-bar select {
+      width: auto;
+      padding: 6px 8px;
+      font-size: 12px;
+    }
+
+    .rx-vol {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: #cbd5e1;
+      padding: 0 4px;
+    }
+
+    .rx-vol input[type=range] {
+      width: 72px;
+      accent-color: var(--indigo);
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+
+    @media (max-width: 640px) {
+      .metrics-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    .metric {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .metric-label {
+      font-size: 10.5px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: .04em;
+    }
+
+    .metric-value {
+      font-size: 14.5px;
+      font-weight: 700;
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      color: var(--text);
+    }
+
+    .spark-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .spark-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 7px 9px;
+    }
+
+    .spark-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }
+
+    canvas.spark {
+      width: 100%;
+      height: 38px;
+      display: block;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .toast {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      z-index: 50;
+      background: #1e293b;
+      border: 1px solid var(--border-bright);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, .45);
+    }
+
+    details summary {
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      color: #cbd5e1;
+      user-select: none;
+    }
+
+    .notice {
+      font-size: 12px;
+      color: #fde68a;
+      background: rgba(245, 158, 11, .08);
+      border: 1px solid rgba(245, 158, 11, .28);
+      border-radius: 10px;
+      padding: 8px 11px;
+    }
+
+    /* Clean feed mode for Meld Studio / OBS Browser Source (?clean=1) */
+    body.clean-mode {
+      background: #000;
+      overflow: hidden;
+    }
+
+    body.clean-mode .wrap {
+      padding: 0;
+      max-width: none;
+      gap: 0;
+    }
+
+    body.clean-mode header,
+    body.clean-mode #setup-grid,
+    body.clean-mode #outgoing-card,
+    body.clean-mode #advanced-card,
+    body.clean-mode #incoming-head,
+    body.clean-mode #incoming-controls,
+    body.clean-mode #incoming-telemetry {
+      display: none !important;
+    }
+
+    body.clean-mode #dual-grid {
+      display: block;
+    }
+
+    body.clean-mode #incoming-card {
+      position: fixed;
+      inset: 0;
+      border: 0;
+      border-radius: 0;
+      padding: 0;
+      background: #000;
+      box-shadow: none;
+    }
+
+    body.clean-mode #incoming-stage {
+      width: 100vw;
+      height: 100vh;
+      border: 0;
+      border-radius: 0;
+      aspect-ratio: auto;
+    }
+
+    body.clean-mode #rx-enable-btn {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%);
+      z-index: 20;
+    }
+
+    body.clean-mode.rx-live #stage-wait {
+      display: none !important;
+    }
+
+    body.clean-mode .diag-overlay {
+      position: fixed;
+      left: 10px;
+      top: 10px;
+      z-index: 30;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <span class="brand-dot" id="header-dot"></span>
+        <h1>PeerStream Virtual</h1>
+        <span class="pill" id="cdn-badge">Loading PeerJS CDN...</span>
+        <span class="pill hidden" id="path-badge">Direct</span>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <span class="pill" id="tunnel-badge">Tunnel: checking...</span>
+        <span class="pill" id="peer-badge">PeerJS: starting</span>
+        <a href="/share" class="btn btn-slate btn-sm" id="classic-link">Classic LAN Mode</a>
+      </div>
+    </header>
+
+    <div id="setup-grid" class="top-grid">
+      <!-- Cloudflare Tunnel & This PC Identity -->
+      <section class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <h2>This Computer (Identity &amp; Cloudflare Tunnel)</h2>
+          <div style="display:flex; gap:6px;" id="tunnel-actions">
+            <button class="btn btn-indigo btn-sm" id="tunnel-start-btn" onclick="startTunnel()">Start CF Tunnel</button>
+            <button class="btn btn-red btn-sm hidden" id="tunnel-stop-btn" onclick="stopTunnel()">Stop Tunnel</button>
+          </div>
+        </div>
+
+        <div class="grid2">
+          <div class="field">My Peer ID (share with the other PC)
+            <div class="id-row">
+              <div class="id-code" id="my-peer-id">...</div>
+              <button class="btn btn-slate btn-sm" onclick="copyText(state.myId, 'Peer ID')">Copy</button>
+              <button class="btn btn-slate btn-sm" onclick="regenerateId()" title="Generate a new Peer ID">New</button>
+            </div>
+          </div>
+          <label class="field">Room Passcode (recommended for tunnels)
+            <div class="id-row">
+              <input type="text" id="my-key" autocomplete="off" placeholder="Optional passcode" oninput="onKeyChange()">
+              <button class="btn btn-slate btn-sm" onclick="generateKey()" title="Generate passcode">Gen</button>
+            </div>
+          </label>
+        </div>
+
+        <div id="tunnel-status" class="muted">Checking local relay and Cloudflare Tunnel...</div>
+        <div id="tunnel-note" class="notice hidden"></div>
+
+        <div id="invite-urls" style="display:flex; flex-direction:column; gap:6px;"></div>
+      </section>
+
+      <!-- Connect to Remote PC (Two-Way) -->
+      <section class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <h2>Connect to Remote Computer</h2>
+          <span class="pill" id="conn-badge">Disconnected</span>
+        </div>
+
+        <label class="field">Remote Peer ID
+          <input type="text" id="remote-peer-id" autocomplete="off" placeholder="e.g. ps-a1b2c3d4"
+            onkeydown="if (event.key === 'Enter') connectToRemote()">
+        </label>
+
+        <label class="field">Remote Passcode (if required)
+          <input type="text" id="remote-key" autocomplete="off" placeholder="Leave blank if none"
+            onkeydown="if (event.key === 'Enter') connectToRemote()">
+        </label>
+
+        <div class="btn-row">
+          <button class="btn btn-green" id="connect-btn" onclick="connectToRemote()">Connect</button>
+          <button class="btn btn-red" id="disconnect-btn" onclick="disconnectRemote()" disabled>Disconnect</button>
+        </div>
+
+        <div id="conn-status" class="muted">Both computers can send and receive full-screen or window feeds with audio at the same time.</div>
+      </section>
+    </div>
+
+    <div id="dual-grid" class="dual-grid">
+      <!-- Incoming Feed (Remote PC -> This PC) -->
+      <section id="incoming-card" class="card">
+        <div id="incoming-head" style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <h2>Incoming Feed (Remote PC → This PC)</h2>
+          <span class="pill" id="rx-state-pill">Waiting</span>
+        </div>
+
+        <div id="incoming-stage" class="video-stage">
+          <video id="remote-video" autoplay playsinline></video>
+          <div id="stage-wait" class="stage-overlay">Connect to a remote Peer ID or wait for the other computer to start sharing.</div>
+          <div id="rx-diag" class="diag-overlay"></div>
+        </div>
+
+        <div id="incoming-controls" class="rx-bar">
+          <button class="btn btn-slate btn-sm" id="rx-mute-btn" onclick="toggleRxMute()">Mute</button>
+          <label class="rx-vol">Vol
+            <input id="rx-volume" type="range" min="0" max="1" step="0.05" value="1" oninput="setRxVolume(this.value)">
+          </label>
+          <select id="rx-latency" onchange="setRxLatency(this.value)" title="Jitter buffer target">
+            <option value="low" selected>Low latency (0 ms)</option>
+            <option value="balanced">Balanced (40 ms)</option>
+            <option value="smooth">Smooth (100 ms)</option>
+          </select>
+          <button class="btn btn-slate btn-sm" onclick="requestRemoteSync()" title="Ask remote PC to refresh stream">Sync</button>
+          <button class="btn btn-slate btn-sm" onclick="togglePip()" title="Picture-in-Picture (P)">PiP</button>
+          <button class="btn btn-slate btn-sm" onclick="toggleDiag()" title="Diagnostics overlay (D)">Diag</button>
+          <button class="btn btn-slate btn-sm" onclick="toggleFullscreen()" title="Fullscreen (F)">Fullscreen</button>
+          <button class="btn btn-green btn-sm hidden" id="rx-enable-btn" onclick="enableRxAudio()">Enable Audio</button>
+        </div>
+
+        <div id="incoming-telemetry" style="display:flex; flex-direction:column; gap:8px;">
+          <div class="metrics-grid">
+            <div class="metric"><span class="metric-label">Inbound</span><span class="metric-value" id="rx-m-mbps">—</span></div>
+            <div class="metric"><span class="metric-label">FPS / Res</span><span class="metric-value" id="rx-m-fps">—</span></div>
+            <div class="metric"><span class="metric-label">RTT</span><span class="metric-value" id="rx-m-rtt">—</span></div>
+            <div class="metric"><span class="metric-label">Loss / Jitter</span><span class="metric-value" id="rx-m-loss">—</span></div>
+          </div>
+          <div class="spark-row">
+            <div class="spark-box">
+              <div class="spark-head"><span>Rx Bitrate (Mbps)</span><span id="sp-rx-mbps-cur">—</span></div>
+              <canvas id="sp-rx-mbps" class="spark" width="300" height="38"></canvas>
+            </div>
+            <div class="spark-box">
+              <div class="spark-head"><span>RTT (ms)</span><span id="sp-rtt-cur">—</span></div>
+              <canvas id="sp-rtt" class="spark" width="300" height="38"></canvas>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Outgoing Capture (This PC -> Remote PC) -->
+      <section id="outgoing-card" class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <h2>Outgoing Capture (This PC → Remote PC)</h2>
+          <span class="pill" id="tx-audio-pill">Audio: idle</span>
+        </div>
+
+        <div class="grid3">
+          <label class="field">Frame rate
+            <select id="set-fps" onchange="savePrefs()">
+              <option value="30">30 fps</option>
+              <option value="60" selected>60 fps</option>
+              <option value="120">120 fps</option>
+            </select>
+          </label>
+          <label class="field">Resolution
+            <select id="set-res" onchange="savePrefs()">
+              <option value="720">720p</option>
+              <option value="1080" selected>1080p</option>
+              <option value="1440">1440p</option>
+              <option value="native">Native</option>
+            </select>
+          </label>
+          <label class="field">Max bitrate
+            <select id="set-bitrate" onchange="onBitrateChange()">
+              <option value="auto" selected>Auto</option>
+              <option value="8">8 Mbps</option>
+              <option value="15">15 Mbps</option>
+              <option value="25">25 Mbps</option>
+              <option value="40">40 Mbps</option>
+              <option value="60">60 Mbps</option>
+            </select>
+          </label>
+          <label class="field">Codec
+            <select id="set-codec" onchange="savePrefs()">
+              <option value="auto" selected>Auto</option>
+              <option value="video/H264">H.264 (HW)</option>
+              <option value="video/VP9">VP9</option>
+              <option value="video/AV1">AV1</option>
+              <option value="video/VP8">VP8</option>
+            </select>
+          </label>
+          <label class="field">Content mode
+            <select id="set-content" onchange="onContentChange()">
+              <option value="motion" selected>Motion / Gaming</option>
+              <option value="detail">Text / Desktop</option>
+            </select>
+          </label>
+          <label class="field">Label
+            <input type="text" id="my-label" placeholder="e.g. Gaming PC" maxlength="24" onchange="savePrefs(); sendPeerInfo();">
+          </label>
+        </div>
+
+        <label class="check">
+          <input id="set-audio" type="checkbox" checked onchange="savePrefs()">
+          Capture system / window audio (tick "Share audio" in browser picker)
+        </label>
+
+        <div class="btn-row">
+          <button class="btn btn-indigo" id="start-share-btn" onclick="startSharing()">Start Sharing Screen / Window</button>
+          <button class="btn btn-slate hidden" id="switch-share-btn" onclick="switchSource()">Switch Window</button>
+          <button class="btn btn-slate hidden" id="tx-mute-btn" onclick="toggleTxMute()">Mute Audio</button>
+          <button class="btn btn-red" id="stop-share-btn" onclick="stopSharing()" disabled>Stop Sharing</button>
+        </div>
+
+        <div id="tx-status" class="muted">Not sharing yet. Pick full screen or any window when you click Start Sharing.</div>
+
+        <div class="video-stage" id="local-stage">
+          <video id="local-preview" autoplay muted playsinline></video>
+          <div id="local-wait" class="stage-overlay">Local preview appears here when sharing.</div>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric"><span class="metric-label">Outbound</span><span class="metric-value" id="tx-m-mbps">—</span></div>
+          <div class="metric"><span class="metric-label">FPS / Res</span><span class="metric-value" id="tx-m-fps">—</span></div>
+          <div class="metric"><span class="metric-label">Limit</span><span class="metric-value" id="tx-m-limit">—</span></div>
+          <div class="metric"><span class="metric-label">Path</span><span class="metric-value" id="tx-m-path">—</span></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Advanced Signaling & Custom TURN Settings -->
+    <section id="advanced-card" class="card">
+      <details>
+        <summary>Advanced Signaling &amp; ICE / TURN Settings (PeerJS Server &amp; Custom Relay)</summary>
+        <div style="display:flex; flex-direction:column; gap:10px; margin-top:10px;">
+          <div class="grid3">
+            <label class="field">PeerJS Host
+              <input type="text" id="cfg-pjs-host" placeholder="0.peerjs.com">
+            </label>
+            <label class="field">Port
+              <input type="number" id="cfg-pjs-port" placeholder="443" min="1" max="65535">
+            </label>
+            <label class="field">Path
+              <input type="text" id="cfg-pjs-path" placeholder="/">
+            </label>
+          </div>
+          <label class="check">
+            <input type="checkbox" id="cfg-pjs-secure" checked>
+            Use TLS (WSS / HTTPS) for PeerJS signaling
+          </label>
+          <div class="grid3">
+            <label class="field">Custom TURN URL (optional)
+              <input type="text" id="cfg-turn-url" placeholder="turn:your-server.com:3478">
+            </label>
+            <label class="field">TURN Username
+              <input type="text" id="cfg-turn-user" placeholder="Optional">
+            </label>
+            <label class="field">TURN Credential
+              <input type="password" id="cfg-turn-pass" placeholder="Optional">
+            </label>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-indigo btn-sm" onclick="saveAndApplyAdvanced()">Save &amp; Reconnect PeerJS</button>
+            <button class="btn btn-slate btn-sm" onclick="resetAdvanced()">Reset Defaults</button>
+          </div>
+          <div class="muted">Default signaling uses public PeerJS Cloud (`0.peerjs.com`) plus Cloudflare/Google STUN servers. Add a TURN server (e.g. Cloudflare Calls TURN or coturn) if strict symmetric NAT blocks direct WebRTC P2P traffic.</div>
+        </div>
+      </details>
+    </section>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script>
+    /* ===== CDN Loader with automatic fallback ===== */
+    const PEERJS_CDNS = [
+      { name: 'unpkg', url: 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js' },
+      { name: 'jsDelivr', url: 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js' }
+    ];
+
+    function loadScript(url) {
+      return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = url;
+        s.async = true;
+        s.crossOrigin = 'anonymous';
+        const timer = setTimeout(() => { s.remove(); reject(new Error('timeout')); }, 10000);
+        s.onload = () => { clearTimeout(timer); resolve(); };
+        s.onerror = () => { clearTimeout(timer); s.remove(); reject(new Error('load error')); };
+        document.head.appendChild(s);
+      });
+    }
+
+    async function ensurePeerJs() {
+      if (typeof window.Peer === 'function') {
+        setPill('cdn-badge', 'PeerJS ready', 'ok');
+        return true;
+      }
+      for (const cdn of PEERJS_CDNS) {
+        try {
+          await loadScript(cdn.url);
+          if (typeof window.Peer === 'function') {
+            setPill('cdn-badge', 'PeerJS ready (' + cdn.name + ')', 'ok');
+            return true;
+          }
+        } catch (err) {
+          console.warn('PeerJS CDN failed:', cdn.name, err);
+        }
+      }
+      setPill('cdn-badge', 'PeerJS CDN failed', 'bad');
+      return false;
+    }
+
+    /* ===== Shared helpers ===== */
+    const $ = id => document.getElementById(id);
+    const DEFAULT_STUN = [
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' }
+    ];
+
+    const state = {
+      myId: '',
+      myKey: '',
+      remoteId: '',
+      remoteKey: '',
+      remoteLabel: 'Remote PC',
+      remoteAuthed: false,
+      localAuthedOnRemote: false,
+      peer: null,
+      conn: null,          // outgoing or accepted DataChannel
+      inCall: null,        // incoming media call (remote -> local, answered receive-only)
+      outCall: null,       // outgoing media call (local -> remote)
+      localStream: null,
+      remoteStream: null,
+      wantAudio: false,
+      txMuted: false,
+      rxMuted: false,
+      latencyMode: 'low',
+      cleanMode: false,
+      relayInfo: null,
+      isLocalRelay: false,
+      iceServers: DEFAULT_STUN.slice(),
+      peerReady: false,
+      reconnectAttempts: 0,
+      reconnectTimer: null,
+      pingTimer: null,
+      statsTimer: null,
+      tunnelPollTimer: null,
+      discoverTimer: null,
+      rttMs: null,
+      rxLastIn: null,
+      txLastOut: null,
+      rxMbpsHist: [],
+      rttHist: [],
+      lastPath: null,
+      lastRxStats: null,
+      lastTxStats: null,
+      wantAutoConnect: false,
+      userDisconnected: false,
+      sharing: false
+    };
+
+    function setPill(id, text, tone) {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = text;
+      el.className = 'pill' + (tone ? ' ' + tone : '');
+    }
+
+    function setStatus(id, text, tone) {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = text;
+      el.style.color = tone === 'ok' ? '#34d399' : tone === 'bad' ? '#f87171' : tone === 'warn' ? '#fde68a' : '#8fa3bf';
+    }
+
+    let toastTimer = null;
+    function toast(msg) {
+      const el = $('toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 2000);
+    }
+
+    function randomToken(len) {
+      const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+      const arr = crypto.getRandomValues(new Uint8Array(len));
+      return Array.from(arr, b => chars[b % chars.length]).join('');
+    }
+
+    function copyText(text, label) {
+      if (!text) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => toast('Copied ' + label)).catch(() => prompt('Copy ' + label + ':', text));
+      } else {
+        prompt('Copy ' + label + ':', text);
+      }
+    }
+
+    function constEq(a, b) {
+      const sa = String(a || ''), sb = String(b || '');
+      if (sa.length !== sb.length) return false;
+      let diff = 0;
+      for (let i = 0; i < sa.length; i++) diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+      return diff === 0;
+    }
+
+    /* ===== Persistence ===== */
+    function loadIdentity() {
+      let id = localStorage.getItem('ps_v2_peer_id');
+      if (!id || !/^[A-Za-z0-9_-]{4,64}$/.test(id)) {
+        id = 'ps-' + randomToken(8);
+        localStorage.setItem('ps_v2_peer_id', id);
+      }
+      state.myId = id;
+      $('my-peer-id').textContent = id;
+
+      let key = localStorage.getItem('ps_v2_key');
+      if (key === null) {
+        key = randomToken(6);
+        localStorage.setItem('ps_v2_key', key);
+      }
+      state.myKey = key;
+      $('my-key').value = key;
+    }
+
+    function regenerateId() {
+      const id = 'ps-' + randomToken(8);
+      localStorage.setItem('ps_v2_peer_id', id);
+      state.myId = id;
+      $('my-peer-id').textContent = id;
+      renderInviteUrls();
+      initPeer();
+      toast('New Peer ID generated');
+    }
+
+    function generateKey() {
+      const key = randomToken(6);
+      state.myKey = key;
+      $('my-key').value = key;
+      localStorage.setItem('ps_v2_key', key);
+      renderInviteUrls();
+      toast('New passcode generated');
+    }
+
+    function onKeyChange() {
+      state.myKey = $('my-key').value.trim();
+      localStorage.setItem('ps_v2_key', state.myKey);
+      renderInviteUrls();
+    }
+
+    function loadPrefs() {
+      try {
+        const p = JSON.parse(localStorage.getItem('ps_v2_prefs') || '{}');
+        if (p.fps && $('set-fps').querySelector('option[value="' + p.fps + '"]')) $('set-fps').value = p.fps;
+        if (p.res && $('set-res').querySelector('option[value="' + p.res + '"]')) $('set-res').value = p.res;
+        if (p.bitrate && $('set-bitrate').querySelector('option[value="' + p.bitrate + '"]')) $('set-bitrate').value = p.bitrate;
+        if (p.codec && $('set-codec').querySelector('option[value="' + p.codec + '"]')) $('set-codec').value = p.codec;
+        if (p.content && $('set-content').querySelector('option[value="' + p.content + '"]')) $('set-content').value = p.content;
+        if (typeof p.audio === 'boolean') $('set-audio').checked = p.audio;
+        if (typeof p.label === 'string') $('my-label').value = p.label;
+      } catch (e) { }
+    }
+
+    function savePrefs() {
+      try {
+        localStorage.setItem('ps_v2_prefs', JSON.stringify({
+          fps: $('set-fps').value,
+          res: $('set-res').value,
+          bitrate: $('set-bitrate').value,
+          codec: $('set-codec').value,
+          content: $('set-content').value,
+          audio: $('set-audio').checked,
+          label: $('my-label').value.trim()
+        }));
+      } catch (e) { }
+    }
+
+    function loadAdvanced() {
+      try {
+        const a = JSON.parse(localStorage.getItem('ps_v2_adv') || '{}');
+        if (a.host) $('cfg-pjs-host').value = a.host;
+        if (a.port) $('cfg-pjs-port').value = String(a.port);
+        if (a.path) $('cfg-pjs-path').value = a.path;
+        if (typeof a.secure === 'boolean') $('cfg-pjs-secure').checked = a.secure;
+        if (a.turnUrl) $('cfg-turn-url').value = a.turnUrl;
+        if (a.turnUser) $('cfg-turn-user').value = a.turnUser;
+        if (a.turnPass) $('cfg-turn-pass').value = a.turnPass;
+      } catch (e) { }
+    }
+
+    function getPeerJsOptions() {
+      const relayCfg = (state.relayInfo && state.relayInfo.peerjs) || {};
+      const host = $('cfg-pjs-host').value.trim() || relayCfg.host || '0.peerjs.com';
+      const portRaw = parseInt($('cfg-pjs-port').value, 10);
+      const port = Number.isFinite(portRaw) && portRaw > 0 ? portRaw : (relayCfg.port || 443);
+      const path = $('cfg-pjs-path').value.trim() || relayCfg.path || '/';
+      const secure = $('cfg-pjs-secure').checked;
+      return { host, port, path, secure, config: { iceServers: buildIceServers() } };
+    }
+
+    function buildIceServers() {
+      const servers = [];
+      const seen = new Set();
+      const push = entry => {
+        if (!entry || !entry.urls) return;
+        const key = JSON.stringify(entry);
+        if (seen.has(key)) return;
+        seen.add(key);
+        servers.push(entry);
+      };
+      // Include local relay STUN/TURN servers (when present)
+      if (state.relayInfo && Array.isArray(state.relayInfo.ice_servers)) {
+        state.relayInfo.ice_servers.forEach(push);
+      }
+      // Always include fast public STUN servers (Cloudflare + Google)
+      DEFAULT_STUN.forEach(push);
+      // Optional custom TURN server from Advanced settings
+      const turnUrl = $('cfg-turn-url').value.trim();
+      if (turnUrl) {
+        const entry = { urls: turnUrl };
+        const u = $('cfg-turn-user').value.trim();
+        const c = $('cfg-turn-pass').value;
+        if (u) entry.username = u;
+        if (c) entry.credential = c;
+        push(entry);
+      }
+      state.iceServers = servers;
+      return servers;
+    }
+
+    function saveAndApplyAdvanced() {
+      localStorage.setItem('ps_v2_adv', JSON.stringify({
+        host: $('cfg-pjs-host').value.trim(),
+        port: parseInt($('cfg-pjs-port').value, 10) || '',
+        path: $('cfg-pjs-path').value.trim(),
+        secure: $('cfg-pjs-secure').checked,
+        turnUrl: $('cfg-turn-url').value.trim(),
+        turnUser: $('cfg-turn-user').value.trim(),
+        turnPass: $('cfg-turn-pass').value
+      }));
+      initPeer();
+      toast('Settings saved. Reconnecting PeerJS...');
+    }
+
+    function resetAdvanced() {
+      localStorage.removeItem('ps_v2_adv');
+      ['cfg-pjs-host', 'cfg-pjs-port', 'cfg-pjs-path', 'cfg-turn-url', 'cfg-turn-user', 'cfg-turn-pass'].forEach(id => { $(id).value = ''; });
+      $('cfg-pjs-secure').checked = true;
+      initPeer();
+      toast('Advanced settings reset');
+    }
+
+    /* ===== Relay & Cloudflare Tunnel Integration ===== */
+    function isLoopbackHost() {
+      if (state.relayInfo && typeof state.relayInfo.is_local === 'boolean') {
+        return state.relayInfo.is_local;
+      }
+      return location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '::1';
+    }
+
+    async function fetchRelayInfo() {
+      try {
+        const res = await fetch('/api/info', { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const info = await res.json();
+        state.relayInfo = info;
+        state.isLocalRelay = true;
+        renderTunnelStatus(info.tunnel || null);
+        buildIceServers();
+        if (Array.isArray(info.warnings) && info.warnings.length > 0 && !(info.tunnel && info.tunnel.error)) {
+          const note = $('tunnel-note');
+          if (note) {
+            note.textContent = info.warnings.join('\n');
+            note.classList.remove('hidden');
+          }
+        }
+        if (!isLoopbackHost()) {
+          $('tunnel-actions').classList.add('hidden');
+          $('classic-link').classList.add('hidden');
+        }
+        return info;
+      } catch (e) {
+        state.isLocalRelay = false;
+        setPill('tunnel-badge', 'Standalone PeerJS', 'warn');
+        setStatus('tunnel-status', 'Running without local relay API (Cloudflare Tunnel controls only work on the host PC).');
+        $('tunnel-actions').classList.add('hidden');
+        renderInviteUrls();
+        return null;
+      }
+    }
+
+    function renderTunnelStatus(t) {
+      const startBtn = $('tunnel-start-btn');
+      const stopBtn = $('tunnel-stop-btn');
+      const note = $('tunnel-note');
+      if (!t) {
+        setPill('tunnel-badge', 'Tunnel: unavailable', 'warn');
+        return;
+      }
+      if (t.running && t.url) {
+        setPill('tunnel-badge', 'CF Tunnel Live', 'ok');
+        setStatus('tunnel-status', 'Cloudflare HTTPS tunnel is live: ' + t.url, 'ok');
+        startBtn.classList.add('hidden');
+        stopBtn.classList.remove('hidden');
+        note.classList.add('hidden');
+      } else if (t.running) {
+        setPill('tunnel-badge', 'CF Tunnel connecting...', 'warn');
+        setStatus('tunnel-status', 'Waiting for Cloudflare to assign a tunnel URL...');
+        startBtn.classList.add('hidden');
+        stopBtn.classList.remove('hidden');
+        note.classList.add('hidden');
+        scheduleTunnelPoll();
+      } else {
+        setPill('tunnel-badge', 'LAN / Direct', '');
+        if (t.error) {
+          setStatus('tunnel-status', 'Tunnel not running.', 'warn');
+          note.textContent = t.error + (t.installed ? '' : '\nTip: You can still connect two-way using PeerJS Cloud right now!');
+          note.classList.remove('hidden');
+        } else {
+          setStatus('tunnel-status', 'Optional: start a Cloudflare Tunnel to serve this exact HTTPS page to another network without port forwarding.');
+          note.classList.add('hidden');
+        }
+        startBtn.classList.remove('hidden');
+        stopBtn.classList.add('hidden');
+      }
+      renderInviteUrls();
+    }
+
+    function scheduleTunnelPoll() {
+      clearTimeout(state.tunnelPollTimer);
+      state.tunnelPollTimer = setTimeout(fetchRelayInfo, 1800);
+    }
+
+    async function startTunnel() {
+      try {
+        setPill('tunnel-badge', 'Starting CF Tunnel...', 'warn');
+        const res = await fetch('/api/tunnel/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}'
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        if (!state.relayInfo) state.relayInfo = {};
+        state.relayInfo.tunnel = data;
+        renderTunnelStatus(data);
+        if (data.running && !data.url) scheduleTunnelPoll();
+      } catch (err) {
+        setPill('tunnel-badge', 'Tunnel error', 'bad');
+        setStatus('tunnel-status', 'Could not start tunnel: ' + err.message, 'bad');
+      }
+    }
+
+    async function stopTunnel() {
+      try {
+        clearTimeout(state.tunnelPollTimer);
+        const res = await fetch('/api/tunnel/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}'
+        });
+        const data = await res.json().catch(() => ({}));
+        if (state.relayInfo) state.relayInfo.tunnel = data;
+        renderTunnelStatus(data);
+        toast('Cloudflare Tunnel stopped');
+      } catch (err) {
+        toast('Failed to stop tunnel');
+      }
+    }
+
+    function renderInviteUrls() {
+      const box = $('invite-urls');
+      if (!box || !state.myId) return;
+      box.innerHTML = '';
+      const t = state.relayInfo && state.relayInfo.tunnel;
+      const base = (t && t.url) ? t.url : location.origin;
+      const q = new URLSearchParams({ connect: state.myId });
+      if (state.myKey) q.set('key', state.myKey);
+      const inviteUrl = base + '/peer?' + q.toString();
+      const cleanQ = new URLSearchParams(q);
+      cleanQ.set('clean', '1');
+      const cleanUrl = base + '/peer?' + cleanQ.toString();
+
+      const rows = [
+        [(t && t.url) ? 'CF Invite Link' : 'Invite Link', inviteUrl],
+        ['Meld / OBS Feed', cleanUrl]
+      ];
+      for (const [label, url] of rows) {
+        const row = document.createElement('div');
+        row.className = 'url-row';
+        const l = document.createElement('span'); l.className = 'url-label'; l.textContent = label;
+        const v = document.createElement('span'); v.className = 'url-val'; v.textContent = url; v.title = url;
+        const b = document.createElement('button'); b.className = 'btn btn-slate btn-sm'; b.textContent = 'Copy';
+        b.onclick = () => copyText(url, label);
+        row.append(l, v, b);
+        box.appendChild(row);
+      }
+    }
+
+    /* ===== SDP Tuning (Stereo Opus + Fast Bitrate Ramp-Up) ===== */
+    function tuneSdpForStreaming(sdp, opts) {
+      if (typeof sdp !== 'string' || !sdp) return sdp;
+      const o = opts || {};
+      const lines = sdp.split(/\r?\n/);
+      const opusPts = new Set();
+      const videoPts = new Set();
+      let section = '';
+
+      for (const line of lines) {
+        if (line.startsWith('m=audio')) section = 'audio';
+        else if (line.startsWith('m=video')) section = 'video';
+        else if (line.startsWith('m=')) section = '';
+        else if (line.startsWith('a=rtpmap:')) {
+          const m = /^a=rtpmap:(\d+)\s+([^/\s]+)/i.exec(line);
+          if (m) {
+            if (section === 'audio' && m[2].toLowerCase() === 'opus') opusPts.add(m[1]);
+            if (section === 'video' && !/^(rtx|red|ulpfec|flexfec)/i.test(m[2])) videoPts.add(m[1]);
+          }
+        }
+      }
+
+      const maxKbps = o.maxBitrateKbps ? Math.max(500, Math.round(o.maxBitrateKbps)) : 0;
+      const startKbps = maxKbps ? Math.max(1500, Math.round(maxKbps * 0.6)) : 0;
+      const minKbps = maxKbps ? Math.max(500, Math.round(maxKbps * 0.15)) : 0;
+      const out = [];
+
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.startsWith('a=fmtp:')) {
+          const m = /^a=fmtp:(\d+)\s*(.*)$/.exec(line);
+          if (m) {
+            const pt = m[1];
+            let params = m[2].trim();
+            if (opusPts.has(pt) && o.highQualityAudio !== false) {
+              const kv = new Map();
+              if (params) {
+                for (const part of params.split(';')) {
+                  const eq = part.indexOf('=');
+                  if (eq > 0) kv.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
+                }
+              }
+              kv.set('stereo', '1');
+              kv.set('sprop-stereo', '1');
+              kv.set('maxaveragebitrate', '256000');
+              kv.set('useinbandfec', '1');
+              kv.set('usedtx', '0');
+              params = Array.from(kv.entries()).map(([k, v]) => k + '=' + v).join(';');
+              out.push('a=fmtp:' + pt + ' ' + params);
+              continue;
+            }
+            if (videoPts.has(pt) && maxKbps > 0) {
+              if (!/x-google-min-bitrate/.test(params)) params += (params ? ';' : '') + 'x-google-min-bitrate=' + minKbps;
+              if (!/x-google-start-bitrate/.test(params)) params += ';x-google-start-bitrate=' + startKbps;
+              if (!/x-google-max-bitrate/.test(params)) params += ';x-google-max-bitrate=' + maxKbps;
+              out.push('a=fmtp:' + pt + ' ' + params);
+              continue;
+            }
+          }
+        }
+        out.push(line);
+        if (line.startsWith('a=rtpmap:') && o.highQualityAudio !== false) {
+          const m = /^a=rtpmap:(\d+)\s+opus\//i.exec(line);
+          if (m && !lines.some(l => l.startsWith('a=fmtp:' + m[1] + ' '))) {
+            out.push('a=fmtp:' + m[1] + ' minptime=10;useinbandfec=1;usedtx=0;stereo=1;sprop-stereo=1;maxaveragebitrate=256000');
+          }
+        }
+      }
+      return out.join('\r\n');
+    }
+
+    function ceilingBps() {
+      const v = $('set-bitrate').value;
+      if (v !== 'auto') return parseInt(v, 10) * 1000000;
+      const r = $('set-res').value;
+      const fps = parseInt($('set-fps').value, 10);
+      const mbps = r === 'native' ? 40 : parseInt(r, 10) >= 1440 ? 35 : parseInt(r, 10) >= 1080 ? 22 : 10;
+      return Math.round((fps >= 120 ? mbps * 1.25 : mbps) * 1000000);
+    }
+
+    function applyCodecPreference(pc) {
+      const chosen = $('set-codec').value;
+      if (!pc || chosen === 'auto' || typeof RTCRtpSender.getCapabilities !== 'function') return;
+      const caps = RTCRtpSender.getCapabilities('video');
+      if (!caps || !caps.codecs) return;
+      const preferred = caps.codecs.filter(c => c.mimeType.toLowerCase() === chosen.toLowerCase());
+      const rest = caps.codecs.filter(c => c.mimeType.toLowerCase() !== chosen.toLowerCase());
+      if (!preferred.length) return;
+      for (const tr of pc.getTransceivers()) {
+        if (tr.sender && tr.sender.track && tr.sender.track.kind === 'video' && typeof tr.setCodecPreferences === 'function') {
+          try { tr.setCodecPreferences(preferred.concat(rest)); } catch (e) { }
+        }
+      }
+    }
+
+    function tuneSender(pc) {
+      if (!pc) return;
+      const deg = $('set-content').value === 'detail' ? 'maintain-resolution' : 'maintain-framerate';
+      for (const sender of pc.getSenders()) {
+        if (!sender.track) continue;
+        const p = sender.getParameters();
+        p.encodings = p.encodings && p.encodings.length ? p.encodings : [{}];
+        p.encodings[0].priority = 'high';
+        p.encodings[0].networkPriority = 'high';
+        if (sender.track.kind === 'video') {
+          p.encodings[0].maxBitrate = ceilingBps();
+          p.encodings[0].maxFramerate = parseInt($('set-fps').value, 10);
+          p.degradationPreference = deg;
+        }
+        sender.setParameters(p).catch(() => { });
+      }
+    }
+
+    function applyLatencyHints(pc) {
+      if (!pc) return;
+      const targetMs = state.latencyMode === 'low' ? 0 : state.latencyMode === 'balanced' ? 40 : 100;
+      const playoutSec = state.latencyMode === 'low' ? 0 : state.latencyMode === 'balanced' ? 0.04 : 0.1;
+      for (const r of pc.getReceivers()) {
+        try { if ('playoutDelayHint' in r) r.playoutDelayHint = playoutSec; } catch (e) { }
+        try { if ('jitterBufferTarget' in r) r.jitterBufferTarget = targetMs; } catch (e) { }
+      }
+    }
+
+    function classifyConnectionPath(report) {
+      let pair = null;
+      const locals = new Map();
+      const remotes = new Map();
+      report.forEach(s => {
+        if (s.type === 'local-candidate') locals.set(s.id, s);
+        if (s.type === 'remote-candidate') remotes.set(s.id, s);
+        if (s.type === 'candidate-pair' && (s.nominated || s.selected) && s.state === 'succeeded') pair = s;
+      });
+      if (!pair) {
+        report.forEach(s => { if (!pair && s.type === 'candidate-pair' && s.state === 'succeeded') pair = s; });
+      }
+      if (!pair) return { kind: 'none', label: 'No path', rttMs: null };
+      const lc = locals.get(pair.localCandidateId) || {};
+      const rc = remotes.get(pair.remoteCandidateId) || {};
+      const lt = lc.candidateType || 'unknown';
+      const rt = rc.candidateType || 'unknown';
+      const proto = String(lc.protocol || rc.protocol || 'udp').toUpperCase();
+      const rttMs = typeof pair.currentRoundTripTime === 'number' ? pair.currentRoundTripTime * 1000 : null;
+      if (lt === 'relay' || rt === 'relay') return { kind: 'relay', label: 'TURN Relay (' + proto + ')', rttMs };
+      if (lt === 'host' && rt === 'host') return { kind: 'lan', label: 'Direct LAN (' + proto + ')', rttMs };
+      return { kind: 'reflexive', label: 'NAT Direct (' + proto + ')', rttMs };
+    }
+
+    /* ===== PeerJS Signaling Engine (Full-Duplex, Zero-Glare) ===== */
+    function destroyPeer() {
+      clearTimeout(state.reconnectTimer);
+      closeAllMediaAndConn();
+      if (state.peer) {
+        try { state.peer.destroy(); } catch (e) { }
+        state.peer = null;
+      }
+      state.peerReady = false;
+    }
+
+    function initPeer() {
+      if (typeof window.Peer !== 'function') return;
+      destroyPeer();
+      const opts = getPeerJsOptions();
+      setPill('peer-badge', 'PeerJS: connecting...', 'warn');
+      let peer;
+      try {
+        peer = new window.Peer(state.myId, opts);
+      } catch (err) {
+        setPill('peer-badge', 'PeerJS error', 'bad');
+        setStatus('conn-status', 'Could not initialize PeerJS: ' + err.message, 'bad');
+        return;
+      }
+      state.peer = peer;
+
+      peer.on('open', id => {
+        if (state.peer !== peer) return;
+        state.peerReady = true;
+        state.reconnectAttempts = 0;
+        setPill('peer-badge', 'PeerJS: online', 'ok');
+        if (state.wantAutoConnect && state.remoteId && !state.userDisconnected) {
+          state.wantAutoConnect = false;
+          connectToRemote();
+        }
+      });
+
+      peer.on('connection', conn => {
+        if (state.peer !== peer) return;
+        attachDataConnection(conn, false);
+      });
+
+      peer.on('call', call => {
+        if (state.peer !== peer) return;
+        handleIncomingCall(call);
+      });
+
+      peer.on('disconnected', () => {
+        if (state.peer !== peer) return;
+        state.peerReady = false;
+        setPill('peer-badge', 'PeerJS: reconnecting...', 'warn');
+        schedulePeerReconnect();
+      });
+
+      peer.on('error', err => {
+        if (state.peer !== peer) return;
+        console.warn('PeerJS error:', err);
+        const type = err && err.type ? err.type : '';
+        if (type === 'unavailable-id') {
+          setPill('peer-badge', 'ID in use', 'bad');
+          setStatus('conn-status', 'Peer ID is already in use. Click "New" next to My Peer ID.', 'bad');
+        } else if (type === 'peer-unavailable') {
+          setStatus('conn-status', 'Remote Peer ID is offline or unreachable.', 'bad');
+          setPill('conn-badge', 'Offline', 'bad');
+        } else if (type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'socket-closed') {
+          setPill('peer-badge', 'PeerJS: retrying...', 'warn');
+          schedulePeerReconnect();
+        } else {
+          setPill('peer-badge', 'PeerJS: ' + (type || 'error'), 'warn');
+        }
+      });
+    }
+
+    function schedulePeerReconnect() {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectAttempts += 1;
+      const delay = Math.min(15000, 1000 * Math.pow(1.6, state.reconnectAttempts - 1));
+      state.reconnectTimer = setTimeout(() => {
+        if (state.peer && !state.peer.destroyed && state.peer.disconnected) {
+          try { state.peer.reconnect(); } catch (e) { }
+        }
+      }, delay);
+    }
+
+    function keyMatches(provided) {
+      if (!state.myKey) return true;
+      return constEq(String(provided || '').trim(), state.myKey);
+    }
+
+    function sendCtrl(msg) {
+      if (state.conn && state.conn.open) {
+        try { state.conn.send(msg); } catch (e) { }
+      }
+    }
+
+    function sendPeerInfo() {
+      sendCtrl({
+        type: 'peer-info',
+        label: $('my-label').value.trim() || state.myId,
+        sharing: state.sharing
+      });
+    }
+
+    function attachDataConnection(conn, initiatedByMe) {
+      // Check passcode if incoming connection
+      if (!initiatedByMe) {
+        const metaKey = conn.metadata && conn.metadata.key;
+        if (state.myKey && !keyMatches(metaKey)) {
+          conn.on('open', () => {
+            try { conn.send({ type: 'auth-fail', reason: 'Invalid room passcode' }); } catch (e) { }
+            setTimeout(() => { try { conn.close(); } catch (e) { } }, 200);
+          });
+          return;
+        }
+        state.remoteAuthed = true;
+      }
+
+      if (state.conn && state.conn !== conn) {
+        try { state.conn.close(); } catch (e) { }
+      }
+      state.conn = conn;
+      state.remoteId = conn.peer;
+      $('remote-peer-id').value = conn.peer;
+      $('disconnect-btn').disabled = false;
+
+      conn.on('open', () => {
+        if (state.conn !== conn) return;
+        setPill('conn-badge', 'Connected', 'ok');
+        setStatus('conn-status', 'Two-way control link open with ' + conn.peer + '.', 'ok');
+        const dot = $('header-dot');
+        if (dot) { dot.style.background = 'var(--green)'; dot.style.boxShadow = '0 0 12px var(--green)'; }
+        if (initiatedByMe) {
+          sendCtrl({ type: 'auth', key: state.remoteKey });
+        } else {
+          sendCtrl({ type: 'auth-ok' });
+        }
+        sendPeerInfo();
+        startPingLoop();
+        // If this PC is already sharing, push our feed to the newly connected peer
+        if (state.sharing && state.localStream) {
+          callRemoteWithLocalStream();
+        }
+      });
+
+      conn.on('data', data => {
+        if (state.conn !== conn || !data || typeof data !== 'object') return;
+        handleCtrlMessage(data);
+      });
+
+      conn.on('close', () => {
+        if (state.conn !== conn) return;
+        state.conn = null;
+        state.remoteAuthed = false;
+        state.localAuthedOnRemote = false;
+        stopPingLoop();
+        setPill('conn-badge', 'Disconnected', '');
+        setStatus('conn-status', 'Control link closed.');
+        const dot = $('header-dot');
+        if (dot) { dot.style.background = 'var(--indigo)'; dot.style.boxShadow = '0 0 12px var(--indigo)'; }
+      });
+
+      conn.on('error', err => {
+        console.warn('DataConnection error:', err);
+      });
+    }
+
+    function handleCtrlMessage(msg) {
+      switch (msg.type) {
+        case 'auth':
+          if (!keyMatches(msg.key)) {
+            sendCtrl({ type: 'auth-fail', reason: 'Invalid room passcode' });
+            setTimeout(() => { if (state.conn) state.conn.close(); }, 150);
+          } else {
+            state.remoteAuthed = true;
+            sendCtrl({ type: 'auth-ok' });
+            if (state.sharing && state.localStream && !state.outCall) {
+              callRemoteWithLocalStream();
+            }
+          }
+          break;
+        case 'auth-ok':
+          state.localAuthedOnRemote = true;
+          sendCtrl({ type: 'ready-for-stream' });
+          if (state.sharing && state.localStream && !isOutCallActive()) {
+            callRemoteWithLocalStream();
+          }
+          break;
+        case 'auth-fail':
+          setStatus('conn-status', 'Passcode rejected: ' + (msg.reason || 'wrong passcode'), 'bad');
+          setPill('conn-badge', 'Passcode rejected', 'bad');
+          break;
+        case 'ping':
+          sendCtrl({ type: 'pong', t: msg.t });
+          break;
+        case 'pong':
+          if (typeof msg.t === 'number') {
+            state.rttMs = Math.max(0, performance.now() - msg.t);
+            state.rttHist.push(state.rttMs);
+            if (state.rttHist.length > 40) state.rttHist.shift();
+          }
+          break;
+        case 'peer-info':
+          if (msg.label) state.remoteLabel = msg.label;
+          if (!msg.sharing) {
+            setPill('rx-state-pill', 'Remote idle');
+          }
+          break;
+        case 'ready-for-stream':
+          if (state.sharing && state.localStream && !isOutCallActive()) {
+            callRemoteWithLocalStream();
+          }
+          break;
+        case 'stream-stopped':
+          closeInCall();
+          setPill('rx-state-pill', 'Remote stopped');
+          $('stage-wait').textContent = state.remoteLabel + ' stopped sharing.';
+          $('stage-wait').classList.remove('hidden');
+          break;
+        case 'request-sync':
+          if (state.sharing && state.localStream && state.remoteId) {
+            callRemoteWithLocalStream();
+            toast('Resent stream to remote PC');
+          }
+          break;
+      }
+    }
+
+    function isOutCallActive() {
+      if (!state.outCall) return false;
+      const pc = state.outCall.peerConnection;
+      if (!pc) return true;
+      return pc.connectionState !== 'failed' && pc.connectionState !== 'closed';
+    }
+
+    function connectToRemote() {
+      const target = $('remote-peer-id').value.trim();
+      const key = $('remote-key').value.trim();
+      if (!target) {
+        setStatus('conn-status', 'Enter the Remote Peer ID first.', 'warn');
+        return;
+      }
+      if (target === state.myId) {
+        setStatus('conn-status', 'That is your own Peer ID. Open this page on the second computer.', 'warn');
+        return;
+      }
+      state.userDisconnected = false;
+      state.remoteId = target;
+      state.remoteKey = key;
+      if (!state.peer || !state.peerReady) {
+        state.wantAutoConnect = true;
+        setStatus('conn-status', 'Waiting for PeerJS to come online...', 'warn');
+        return;
+      }
+      setPill('conn-badge', 'Connecting...', 'warn');
+      setStatus('conn-status', 'Connecting to ' + target + '...');
+      const conn = state.peer.connect(target, { reliable: true, metadata: { key } });
+      attachDataConnection(conn, true);
+    }
+
+    function disconnectRemote() {
+      state.userDisconnected = true;
+      state.wantAutoConnect = false;
+      closeAllMediaAndConn();
+      $('disconnect-btn').disabled = true;
+      setPill('conn-badge', 'Disconnected', '');
+      setPill('rx-state-pill', 'Waiting');
+      setStatus('conn-status', 'Disconnected. Enter a Peer ID and click Connect to rejoin.');
+      const dot = $('header-dot');
+      if (dot) { dot.style.background = 'var(--indigo)'; dot.style.boxShadow = '0 0 12px var(--indigo)'; }
+    }
+
+    function closeInCall() {
+      if (state.inCall) {
+        try { state.inCall.close(); } catch (e) { }
+        state.inCall = null;
+      }
+      state.remoteStream = null;
+      state.rxLastIn = null;
+      const v = $('remote-video');
+      v.srcObject = null;
+      document.body.classList.remove('rx-live');
+      $('stage-wait').classList.remove('hidden');
+      $('stage-wait').textContent = 'Connect to a remote Peer ID or wait for the other computer to start sharing.';
+    }
+
+    function closeOutCall() {
+      if (state.outCall) {
+        try { state.outCall.close(); } catch (e) { }
+        state.outCall = null;
+      }
+      state.txLastOut = null;
+    }
+
+    function closeAllMediaAndConn() {
+      stopPingLoop();
+      closeInCall();
+      closeOutCall();
+      if (state.conn) {
+        try { state.conn.close(); } catch (e) { }
+        state.conn = null;
+      }
+      state.remoteAuthed = false;
+      state.localAuthedOnRemote = false;
+    }
+
+    /* ===== Incoming Media Call (Receive-Only Answer -> Zero Glare!) ===== */
+    function handleIncomingCall(call) {
+      const metaKey = call.metadata && call.metadata.key;
+      if (state.myKey && !keyMatches(metaKey)) {
+        try { call.close(); } catch (e) { }
+        return;
+      }
+      if (state.inCall && state.inCall !== call) {
+        try { state.inCall.close(); } catch (e) { }
+      }
+      state.inCall = call;
+      state.remoteId = call.peer;
+      $('remote-peer-id').value = call.peer;
+      $('disconnect-btn').disabled = false;
+      setPill('rx-state-pill', 'Negotiating...', 'warn');
+
+      // Answer receive-only so both PCs control their outgoing feed independently
+      call.answer(undefined, {
+        sdpTransform: sdp => tuneSdpForStreaming(sdp, { highQualityAudio: true })
+      });
+
+      call.on('stream', stream => {
+        if (state.inCall !== call) return;
+        state.remoteStream = stream;
+        const v = $('remote-video');
+        if (v.srcObject !== stream) v.srcObject = stream;
+        v.muted = state.rxMuted;
+        if (call.peerConnection) applyLatencyHints(call.peerConnection);
+        $('stage-wait').classList.add('hidden');
+        document.body.classList.add('rx-live');
+        setPill('rx-state-pill', 'Live', 'ok');
+        v.play().catch(() => {
+          $('rx-enable-btn').classList.remove('hidden');
+        });
+      });
+
+      call.on('close', () => {
+        if (state.inCall !== call) return;
+        closeInCall();
+        setPill('rx-state-pill', 'Ended');
+      });
+
+      call.on('error', err => {
+        console.warn('Incoming call error:', err);
+        setPill('rx-state-pill', 'Error', 'bad');
+      });
+
+      if (call.peerConnection) {
+        call.peerConnection.onconnectionstatechange = () => {
+          const pc = call.peerConnection;
+          if (!pc || state.inCall !== call) return;
+          if (pc.connectionState === 'connected') {
+            setPill('rx-state-pill', 'Live', 'ok');
+            applyLatencyHints(pc);
+          } else if (pc.connectionState === 'disconnected') {
+            setPill('rx-state-pill', 'Unstable', 'warn');
+          } else if (pc.connectionState === 'failed') {
+            setPill('rx-state-pill', 'Lost', 'bad');
+            sendCtrl({ type: 'request-sync' });
+          }
+        };
+      }
+    }
+
+    /* ===== Outgoing Media Call (Local -> Remote) ===== */
+    function callRemoteWithLocalStream() {
+      if (!state.peer || !state.peerReady || !state.remoteId || !state.localStream) return;
+      closeOutCall();
+      const maxKbps = Math.round(ceilingBps() / 1000);
+      const call = state.peer.call(state.remoteId, state.localStream, {
+        metadata: { key: state.remoteKey || state.myKey },
+        sdpTransform: sdp => tuneSdpForStreaming(sdp, { maxBitrateKbps: maxKbps, highQualityAudio: state.wantAudio })
+      });
+      state.outCall = call;
+      setStatus('tx-status', 'Sending feed to ' + state.remoteId + '...');
+
+      if (call && call.peerConnection) {
+        const pc = call.peerConnection;
+        applyCodecPreference(pc);
+        pc.onconnectionstatechange = () => {
+          if (state.outCall !== call) return;
+          if (pc.connectionState === 'connected') {
+            tuneSender(pc);
+            setStatus('tx-status', 'Streaming live to ' + state.remoteId + '.', 'ok');
+          } else if (pc.connectionState === 'disconnected') {
+            setStatus('tx-status', 'Outbound path unstable...', 'warn');
+          } else if (pc.connectionState === 'failed') {
+            setStatus('tx-status', 'Outbound WebRTC failed. Try adding a TURN server in Advanced settings.', 'bad');
+          }
+        };
+        setTimeout(() => { if (state.outCall === call) tuneSender(pc); }, 800);
+      }
+
+      if (call) {
+        call.on('close', () => {
+          if (state.outCall === call) {
+            state.outCall = null;
+            if (state.sharing) setStatus('tx-status', 'Remote PC closed the feed. Ready to resend.');
+          }
+        });
+        call.on('error', err => {
+          console.warn('Outgoing call error:', err);
+          setStatus('tx-status', 'Stream error: ' + err.message, 'bad');
+        });
+      }
+    }
+
+    /* ===== Screen / Window Capture (with graceful audio fallback) ===== */
+    async function captureDisplay() {
+      const fps = parseInt($('set-fps').value, 10);
+      const resVal = $('set-res').value;
+      const wantAudio = $('set-audio').checked;
+      const videoConstraints = resVal === 'native'
+        ? { frameRate: { ideal: fps, max: fps }, cursor: 'always' }
+        : { frameRate: { ideal: fps, max: fps }, height: { ideal: parseInt(resVal, 10), max: parseInt(resVal, 10) }, cursor: 'always' };
+
+      const base = {
+        video: videoConstraints,
+        audio: wantAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
+        systemAudio: 'include'
+      };
+      try {
+        const stream = await navigator.mediaDevices.getDisplayMedia(base);
+        return { stream, wantAudio, audioFallback: false };
+      } catch (err) {
+        if (wantAudio && err && (err.name === 'OverconstrainedError' || err.name === 'NotSupportedError' || err.name === 'TypeError')) {
+          const stream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraints, audio: false });
+          return { stream, wantAudio: false, audioFallback: true };
+        }
+        throw err;
+      }
+    }
+
+    async function startSharing() {
+      if (state.sharing) return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        setStatus('tx-status', 'Screen capture requires Chrome, Edge, Chromium, or Firefox on HTTPS/localhost.', 'bad');
+        return;
+      }
+      let cap;
+      try {
+        cap = await captureDisplay();
+      } catch (err) {
+        setStatus('tx-status', 'Capture cancelled or blocked: ' + err.message, 'bad');
+        return;
+      }
+      const video = cap.stream.getVideoTracks()[0];
+      if (!video) {
+        cap.stream.getTracks().forEach(t => t.stop());
+        setStatus('tx-status', 'No video track selected.', 'bad');
+        return;
+      }
+      video.contentHint = $('set-content').value;
+      video.onended = () => stopSharing('Capture stopped from browser bar.');
+
+      state.localStream = cap.stream;
+      state.wantAudio = cap.wantAudio;
+      state.txMuted = false;
+      state.sharing = true;
+
+      const prev = $('local-preview');
+      prev.srcObject = cap.stream;
+      prev.play().catch(() => { });
+      $('local-wait').classList.add('hidden');
+
+      $('start-share-btn').disabled = true;
+      $('stop-share-btn').disabled = false;
+      $('switch-share-btn').classList.remove('hidden');
+      $('tx-mute-btn').classList.remove('hidden');
+      updateTxAudioUi();
+      sendPeerInfo();
+
+      if (cap.audioFallback) {
+        toast('Audio capture unsupported here — sharing video only');
+      }
+      if (state.remoteId && state.peerReady) {
+        callRemoteWithLocalStream();
+      } else {
+        setStatus('tx-status', 'Sharing locally. Connect to a remote Peer ID to send this feed.', 'ok');
+      }
+    }
+
+    async function switchSource() {
+      if (!state.sharing) return;
+      let cap;
+      try {
+        cap = await captureDisplay();
+      } catch (err) {
+        return toast('Window switch cancelled');
+      }
+      const newVideo = cap.stream.getVideoTracks()[0];
+      if (!newVideo) {
+        cap.stream.getTracks().forEach(t => t.stop());
+        return;
+      }
+      newVideo.contentHint = $('set-content').value;
+      newVideo.onended = () => stopSharing('Capture stopped from browser bar.');
+
+      const oldStream = state.localStream;
+      state.localStream = cap.stream;
+      state.wantAudio = cap.wantAudio;
+      state.txMuted = false;
+      $('local-preview').srcObject = cap.stream;
+
+      const pc = state.outCall && state.outCall.peerConnection;
+      if (pc) {
+        const vSender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+        if (vSender) await vSender.replaceTrack(newVideo).catch(() => { });
+        const newAudio = cap.stream.getAudioTracks()[0] || null;
+        const aSender = pc.getSenders().find(s => s.track && s.track.kind === 'audio');
+        if (aSender && newAudio) await aSender.replaceTrack(newAudio).catch(() => { });
+        else if (aSender && !newAudio) await aSender.replaceTrack(null).catch(() => { });
+        else if (!aSender && newAudio) callRemoteWithLocalStream();
+        tuneSender(pc);
+      }
+      if (oldStream) oldStream.getTracks().forEach(t => t.stop());
+      updateTxAudioUi();
+      toast('Switched capture source live');
+    }
+
+    function stopSharing(reason) {
+      state.sharing = false;
+      sendCtrl({ type: 'stream-stopped' });
+      closeOutCall();
+      if (state.localStream) {
+        state.localStream.getTracks().forEach(t => t.stop());
+        state.localStream = null;
+      }
+      $('local-preview').srcObject = null;
+      $('local-wait').classList.remove('hidden');
+      $('start-share-btn').disabled = false;
+      $('stop-share-btn').disabled = true;
+      $('switch-share-btn').classList.add('hidden');
+      $('tx-mute-btn').classList.add('hidden');
+      updateTxAudioUi();
+      sendPeerInfo();
+      setStatus('tx-status', reason || 'Stopped sharing.');
+      ['tx-m-mbps', 'tx-m-fps', 'tx-m-limit', 'tx-m-path'].forEach(id => { if ($(id)) $(id).textContent = '—'; });
+    }
+
+    function updateTxAudioUi() {
+      const hasAudio = !!(state.localStream && state.localStream.getAudioTracks().some(t => t.readyState === 'live'));
+      if (!state.sharing) {
+        setPill('tx-audio-pill', 'Audio: idle');
+      } else if (!hasAudio) {
+        setPill('tx-audio-pill', state.wantAudio ? 'Audio: NOT captured' : 'Audio: off', state.wantAudio ? 'warn' : '');
+      } else if (state.txMuted) {
+        setPill('tx-audio-pill', 'Audio: muted', 'warn');
+      } else {
+        setPill('tx-audio-pill', 'Audio: live (stereo)', 'ok');
+      }
+      $('tx-mute-btn').textContent = state.txMuted ? 'Unmute Audio' : 'Mute Audio';
+    }
+
+    function toggleTxMute() {
+      if (!state.localStream) return;
+      state.txMuted = !state.txMuted;
+      state.localStream.getAudioTracks().forEach(t => { t.enabled = !state.txMuted; });
+      updateTxAudioUi();
+    }
+
+    function onBitrateChange() {
+      savePrefs();
+      if (state.outCall && state.outCall.peerConnection) {
+        tuneSender(state.outCall.peerConnection);
+        toast('Bitrate updated live');
+      }
+    }
+
+    function onContentChange() {
+      savePrefs();
+      const mode = $('set-content').value;
+      const v = state.localStream && state.localStream.getVideoTracks()[0];
+      if (v) v.contentHint = mode;
+      if (state.outCall && state.outCall.peerConnection) tuneSender(state.outCall.peerConnection);
+    }
+
+    /* ===== Receiver Controls ===== */
+    function toggleRxMute() {
+      state.rxMuted = !state.rxMuted;
+      $('remote-video').muted = state.rxMuted;
+      $('rx-mute-btn').textContent = state.rxMuted ? 'Unmute' : 'Mute';
+    }
+
+    function setRxVolume(val) {
+      const num = Math.min(1, Math.max(0, Number(val)));
+      const v = $('remote-video');
+      v.volume = num;
+      if (num > 0 && state.rxMuted) {
+        state.rxMuted = false;
+        v.muted = false;
+        $('rx-mute-btn').textContent = 'Mute';
+      }
+    }
+
+    function setRxLatency(mode) {
+      state.latencyMode = mode;
+      if (state.inCall && state.inCall.peerConnection) applyLatencyHints(state.inCall.peerConnection);
+      toast('Buffer: ' + mode);
+    }
+
+    function enableRxAudio() {
+      const v = $('remote-video');
+      state.rxMuted = false;
+      v.muted = false;
+      v.play().then(() => $('rx-enable-btn').classList.add('hidden')).catch(() => toast('Browser still blocked audio'));
+    }
+
+    function requestRemoteSync() {
+      sendCtrl({ type: 'request-sync' });
+      toast('Requested fresh stream from remote PC');
+    }
+
+    function toggleDiag() {
+      document.body.classList.toggle('diag');
+      renderDiag();
+    }
+
+    async function togglePip() {
+      const v = $('remote-video');
+      try {
+        if (document.pictureInPictureElement) await document.exitPictureInPicture();
+        else if (v.requestPictureInPicture) await v.requestPictureInPicture();
+      } catch (e) { toast('PiP unavailable'); }
+    }
+
+    function toggleFullscreen() {
+      const el = state.cleanMode ? $('remote-video') : $('incoming-stage');
+      if (document.fullscreenElement) { document.exitFullscreen(); return; }
+      const req = el.requestFullscreen || el.webkitRequestFullscreen;
+      if (req) req.call(el);
+    }
+
+    /* ===== Loops: Ping & Live Telemetry ===== */
+    function startPingLoop() {
+      stopPingLoop();
+      state.pingTimer = setInterval(() => {
+        if (state.conn && state.conn.open) {
+          sendCtrl({ type: 'ping', t: performance.now() });
+        }
+      }, 2000);
+    }
+
+    function stopPingLoop() {
+      clearInterval(state.pingTimer);
+      state.pingTimer = null;
+      state.rttMs = null;
+    }
+
+    function drawSpark(canvasId, values, color, maxFloor) {
+      const c = $(canvasId);
+      if (!c) return;
+      const ctx = c.getContext('2d');
+      const w = c.width, h = c.height;
+      ctx.clearRect(0, 0, w, h);
+      if (values.length < 2) return;
+      const max = Math.max(maxFloor || 1, ...values) * 1.1;
+      ctx.beginPath();
+      values.forEach((v, i) => {
+        const x = (i / (values.length - 1)) * w;
+        const y = h - Math.min(1, Math.max(0, v / max)) * (h - 4) - 2;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.lineTo(w, h);
+      ctx.lineTo(0, h);
+      ctx.closePath();
+      ctx.fillStyle = color + '22';
+      ctx.fill();
+    }
+
+    async function statsTick() {
+      // Inbound stats
+      if (state.inCall && state.inCall.peerConnection && state.inCall.peerConnection.connectionState === 'connected') {
+        try {
+          const rep = await state.inCall.peerConnection.getStats();
+          let v = null;
+          rep.forEach(s => { if (s.type === 'inbound-rtp' && s.kind === 'video') v = s; });
+          const path = classifyConnectionPath(rep);
+          state.lastPath = path;
+          const fps = v && typeof v.framesPerSecond === 'number' ? Math.round(v.framesPerSecond) : null;
+          const res = v && v.frameWidth ? v.frameWidth + '×' + v.frameHeight : '—';
+          const lost = v && typeof v.packetsLost === 'number' ? v.packetsLost : null;
+          const jitter = v && typeof v.jitter === 'number' ? v.jitter * 1000 : null;
+          let mbps = null;
+          if (v && typeof v.bytesReceived === 'number' && state.rxLastIn && v.timestamp > state.rxLastIn.ts) {
+            mbps = ((v.bytesReceived - state.rxLastIn.bytes) * 8) / ((v.timestamp - state.rxLastIn.ts) / 1000) / 1e6;
+          }
+          if (v && typeof v.bytesReceived === 'number') state.rxLastIn = { bytes: v.bytesReceived, ts: v.timestamp };
+          const rtt = state.rttMs != null ? state.rttMs : path.rttMs;
+          state.lastRxStats = { fps, res, lost, jitter, mbps, rtt, path: path.label };
+
+          $('rx-m-mbps').textContent = mbps == null ? '—' : mbps.toFixed(1) + ' Mbps';
+          $('rx-m-fps').textContent = (fps == null ? '—' : fps) + ' · ' + res;
+          $('rx-m-rtt').textContent = rtt == null ? '—' : rtt.toFixed(1) + ' ms';
+          $('rx-m-loss').textContent = (lost == null ? '—' : lost) + ' · ' + (jitter == null ? '—' : jitter.toFixed(1) + ' ms');
+          if (path.kind !== 'none') {
+            setPill('path-badge', path.label, path.kind === 'lan' ? 'ok' : path.kind === 'relay' ? 'warn' : 'ok');
+          }
+          if (mbps != null) {
+            state.rxMbpsHist.push(mbps);
+            if (state.rxMbpsHist.length > 40) state.rxMbpsHist.shift();
+          }
+          drawSpark('sp-rx-mbps', state.rxMbpsHist, '#6366f1', 5);
+          drawSpark('sp-rtt', state.rttHist, '#10b981', 10);
+          $('sp-rx-mbps-cur').textContent = mbps == null ? '—' : mbps.toFixed(1) + ' Mbps';
+          $('sp-rtt-cur').textContent = rtt == null ? '—' : rtt.toFixed(1) + ' ms';
+        } catch (e) { }
+      }
+
+      // Outbound stats
+      if (state.outCall && state.outCall.peerConnection && state.outCall.peerConnection.connectionState === 'connected') {
+        try {
+          const rep = await state.outCall.peerConnection.getStats();
+          let out = null;
+          rep.forEach(s => { if (s.type === 'outbound-rtp' && s.kind === 'video') out = s; });
+          const path = classifyConnectionPath(rep);
+          const fps = out && typeof out.framesPerSecond === 'number' ? Math.round(out.framesPerSecond) : null;
+          const res = out && out.frameWidth ? out.frameWidth + '×' + out.frameHeight : '—';
+          let mbps = null;
+          if (out && typeof out.bytesSent === 'number' && state.txLastOut && out.timestamp > state.txLastOut.ts) {
+            mbps = ((out.bytesSent - state.txLastOut.bytes) * 8) / ((out.timestamp - state.txLastOut.ts) / 1000) / 1e6;
+          }
+          if (out && typeof out.bytesSent === 'number') state.txLastOut = { bytes: out.bytesSent, ts: out.timestamp };
+          state.lastTxStats = { fps, res, mbps, limit: (out && out.qualityLimitationReason) || 'none', path: path.label };
+          $('tx-m-mbps').textContent = mbps == null ? '—' : mbps.toFixed(1) + ' Mbps';
+          $('tx-m-fps').textContent = (fps == null ? '—' : fps) + ' · ' + res;
+          $('tx-m-limit').textContent = state.lastTxStats.limit;
+          $('tx-m-path').textContent = path.kind === 'none' ? '—' : path.label;
+          if (path.kind !== 'none' && !$('path-badge').classList.contains('hidden')) {
+            // keep inbound badge if already set
+          } else if (path.kind !== 'none') {
+            setPill('path-badge', path.label, path.kind === 'lan' ? 'ok' : path.kind === 'relay' ? 'warn' : 'ok');
+          }
+        } catch (e) { }
+      }
+      renderDiag();
+    }
+
+    function renderDiag() {
+      const rx = state.lastRxStats || {};
+      const tx = state.lastTxStats || {};
+      $('rx-diag').textContent = [
+        'My ID: ' + state.myId,
+        'Remote: ' + (state.remoteId || 'none'),
+        'Path: ' + (rx.path || tx.path || '-'),
+        'Rx: ' + (rx.res || '—') + ' @ ' + (rx.fps == null ? '—' : rx.fps) + 'fps (' + (rx.mbps == null ? '—' : rx.mbps.toFixed(1)) + ' Mbps)',
+        'Tx: ' + (tx.res || '—') + ' @ ' + (tx.fps == null ? '—' : tx.fps) + 'fps (' + (tx.mbps == null ? '—' : tx.mbps.toFixed(1)) + ' Mbps)',
+        'RTT: ' + (rx.rtt == null ? '—' : rx.rtt.toFixed(1) + ' ms'),
+        'Buffer: ' + state.latencyMode
+      ].join('  ·  ');
+    }
+
+    /* ===== Automatic LAN / Wi-Fi / Cloudflare Tunnel Discovery ===== */
+    async function discoveryTick() {
+      if (!state.isLocalRelay || !state.myId) return;
+      const isHostCandidate = isLoopbackHost();
+      try {
+        await fetch('/api/peer/announce', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            peer_id: state.myId,
+            label: $('my-label').value.trim() || (isHostCandidate ? 'Host PC' : 'Remote PC'),
+            key: state.myKey,
+            sharing: state.sharing,
+            is_host: isHostCandidate
+          })
+        });
+      } catch (e) {
+        return;
+      }
+
+      // On the second PC (LAN/Wi-Fi or Cloudflare Tunnel), automatically connect to the active Host PC.
+      if (state.userDisconnected || state.conn || state.inCall) return;
+      try {
+        const res = await fetch('/api/peer/discover', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.is_local) return; // Host PC waits for incoming peer (or manual connect)
+        const host = data && data.host;
+        if (host && host.peer_id && host.peer_id !== state.myId) {
+          const alreadyTarget = state.remoteId === host.peer_id;
+          $('remote-peer-id').value = host.peer_id;
+          if (typeof host.key === 'string') {
+            $('remote-key').value = host.key;
+            state.remoteKey = host.key;
+          }
+          state.remoteId = host.peer_id;
+          if (state.peer && state.peerReady) {
+            setStatus('conn-status', 'Auto-connecting to ' + (host.label || host.peer_id) + ' over ' + (location.protocol === 'https:' ? 'Cloudflare Tunnel' : 'LAN/Wi-Fi') + '...', 'warn');
+            connectToRemote();
+          } else if (!alreadyTarget) {
+            state.wantAutoConnect = true;
+          }
+        }
+      } catch (e) { }
+    }
+
+    function startDiscoveryLoop() {
+      clearInterval(state.discoverTimer);
+      discoveryTick();
+      state.discoverTimer = setInterval(discoveryTick, 3500);
+    }
+
+    /* ===== Boot ===== */
+    async function boot() {
+      loadIdentity();
+      loadPrefs();
+      loadAdvanced();
+
+      const params = new URLSearchParams(location.search);
+      if (params.get('clean') === '1' || params.get('kiosk') === '1') {
+        state.cleanMode = true;
+        document.body.classList.add('clean-mode');
+      }
+      if (params.get('diag') === '1') document.body.classList.add('diag');
+      if (params.get('muted') === '1') {
+        state.rxMuted = true;
+        $('remote-video').muted = true;
+        $('rx-mute-btn').textContent = 'Unmute';
+      }
+      const lat = params.get('latency');
+      if (lat === 'low' || lat === 'balanced' || lat === 'smooth') {
+        state.latencyMode = lat;
+        $('rx-latency').value = lat;
+      }
+
+      const connectParam = params.get('connect');
+      const keyParam = params.get('key');
+      if (keyParam) $('remote-key').value = keyParam;
+      if (connectParam) {
+        $('remote-peer-id').value = connectParam;
+        state.remoteId = connectParam;
+        state.remoteKey = keyParam || '';
+        state.wantAutoConnect = true;
+      }
+
+      document.addEventListener('keydown', e => {
+        if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target && e.target.tagName) || '')) return;
+        const k = e.key.toLowerCase();
+        if (k === 'f') toggleFullscreen();
+        else if (k === 'd') toggleDiag();
+        else if (k === 'm') toggleRxMute();
+        else if (k === 'p') togglePip();
+      });
+
+      await fetchRelayInfo();
+      const loaded = await ensurePeerJs();
+      if (loaded) {
+        initPeer();
+      } else {
+        setStatus('conn-status', 'Could not load PeerJS from unpkg or jsDelivr CDNs. Check internet access or use Classic LAN Mode (/share).', 'bad');
+        setPill('peer-badge', 'Offline', 'bad');
+      }
+
+      if (state.isLocalRelay) {
+        startDiscoveryLoop();
+      }
+
+      state.statsTimer = setInterval(statsTick, 1500);
+    }
+
+    boot();
+  </script>
+</body>
+
+</html>
