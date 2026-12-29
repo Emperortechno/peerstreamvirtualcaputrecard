@@ -1,0 +1,11 @@
+{
+  "name": "peerstream-tests",
+  "private": true,
+  "scripts": {
+    "test:browser": "node browser_flow.mjs"
+  },
+  "devDependencies": {
+    "@sparticuz/chromium": "^131.0.0",
+    "puppeteer-core": "^23.0.0"
+  }
+}
