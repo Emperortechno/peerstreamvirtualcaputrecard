@@ -1,0 +1,1257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="peerstream-protocol" content="3">
+<title>PeerStream</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: #020617; color: #e2e8f0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 20px; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 15px; margin: 0; }
+  .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #94a3b8; }
+  select, input[type=text] { background: #020617; border: 1px solid #1e293b; color: #e2e8f0; border-radius: 8px; padding: 8px 10px; font: inherit; width: 100%; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #cbd5e1; }
+  .btn { border: 0; border-radius: 12px; padding: 10px 14px; font: inherit; font-weight: 700; color: #fff; cursor: pointer; }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  .btn-indigo { background: #4f46e5; }
+  .btn-red { background: #dc2626; }
+  .btn-green { background: #059669; }
+  .btn-slate { background: #334155; }
+  .btn-row { display: flex; gap: 8px; }
+  .btn-row .btn { flex: 1; }
+  .box { background: #020617; border: 1px solid #1e293b; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+  .pin { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 40px; font-weight: 700; letter-spacing: .2em; color: #a5b4fc; text-align: center; }
+  .pin-input { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 30px; font-weight: 700; letter-spacing: .35em; text-align: center; color: #6ee7b7; }
+  .muted { font-size: 12px; color: #94a3b8; white-space: pre-line; }
+  .note { font-size: 12px; color: #fde68a; background: rgba(245,158,11,.08); border: 1px solid rgba(245,158,11,.3); border-radius: 10px; padding: 8px 10px; }
+  video { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; }
+  .hidden { display: none !important; }
+
+  /* Receiver build: full-window video for a Browser Source or a full-screen window */
+  body.watch-only { background: #000; }
+  body.watch-only header { display: none; }
+  body.watch-only .wrap { padding: 0; max-width: none; gap: 0; }
+  body.watch-only #watch-card { position: fixed; inset: 0; border: 0; border-radius: 0; padding: 0; background: #000; }
+  body.watch-only #remote { width: 100%; height: 100%; object-fit: contain; border-radius: 0; }
+  body.watch-only #rx-status { position: fixed; left: 8px; bottom: 8px; background: rgba(0,0,0,.6); padding: 4px 8px; border-radius: 4px; font-size: 13px; }
+  body.watch-only #rx-stats { position: fixed; right: 8px; bottom: 8px; background: rgba(0,0,0,.6); padding: 4px 8px; border-radius: 4px; font-size: 12px; }
+  body.watch-only #rx-pin-box { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 360px; z-index: 3; }
+  .rx-bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .rx-bar .btn { padding: 8px 12px; font-size: 13px; }
+  body.watch-only #rx-controls { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); z-index: 4; background: rgba(0,0,0,.65); padding: 8px; border-radius: 10px; }
+  body.watch-only #rx-diag { display: none; }
+  body.watch-only.diag #rx-diag { display: block; position: fixed; left: 8px; top: 8px; background: rgba(0,0,0,.6); padding: 4px 8px; border-radius: 4px; font-size: 12px; max-width: 90vw; }
+</style>
+<!--@role-->
+<!--@vendor-->
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>PeerStream</h1>
+    <span id="relay-badge" class="muted">Checking relay...</span>
+  </header>
+
+  <!--@sender-->
+  <section id="share-card" class="card">
+    <h2>Share this screen (sending PC)</h2>
+    <div class="note">Run the relay on this PC. Each receiving PC connects with the 6-digit code below. The code is never sent as plain text, and it is single use.</div>
+
+    <div class="grid3">
+      <label class="field">Frame rate
+        <select id="set-fps"><option value="60" selected>60</option><option value="120">120</option><option value="30">30</option></select>
+      </label>
+      <label class="field">Resolution
+        <select id="set-res"><option value="720">720p</option><option value="1080" selected>1080p</option><option value="1440">1440p</option></select>
+      </label>
+      <label class="field">Max bitrate
+        <select id="set-bitrate"><option value="auto" selected>Auto</option><option value="8">8 Mbps</option><option value="15">15 Mbps</option><option value="25">25 Mbps</option><option value="40">40 Mbps</option></select>
+      </label>
+    </div>
+    <label class="check"><input id="set-audio" type="checkbox" checked> Share audio (tick "Share audio" in the picker)</label>
+
+    <div class="btn-row">
+      <button id="start-share" class="btn btn-indigo" onclick="startSharing()">Start sharing</button>
+      <button id="stop-share" class="btn btn-red" onclick="stopSharing()" disabled>Stop</button>
+    </div>
+
+    <div class="box">
+      <div class="muted">Code for the receiving PC (6 digits)</div>
+      <div id="pin-code" class="pin">- - - - - -</div>
+      <div class="btn-row"><button class="btn btn-slate" onclick="newPin()">New code</button></div>
+      <div id="pin-info" class="muted"></div>
+    </div>
+
+    <div class="box">
+      <div class="muted">Receiving PCs that already paired with this PC reconnect without the code.</div>
+      <div id="devices-info" class="muted"></div>
+      <div class="btn-row"><button class="btn btn-slate" onclick="forgetDevices()">Forget paired receiving PCs</button></div>
+    </div>
+
+    <div id="tx-status" class="muted">Starting...</div>
+    <div id="tx-doctor" class="muted"></div>
+    <div id="tx-stats" class="muted"></div>
+    <video id="preview" autoplay muted playsinline class="hidden"></video>
+  </section>
+  <!--@/sender-->
+
+  <!--@receiver-->
+  <section id="watch-card" class="card">
+    <video id="remote" autoplay playsinline></video>
+    <div id="rx-pin-box" class="box hidden">
+      <div class="muted">Enter the 6-digit code shown on the sending PC.</div>
+      <input id="rx-pin" class="pin-input" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="000000"
+        oninput="this.value = this.value.replace(/\D/g, '')" onkeydown="if (event.key === 'Enter') submitPin()">
+      <button class="btn btn-green" onclick="submitPin()">Connect</button>
+    </div>
+    <div id="rx-status" class="muted">Starting...</div>
+    <div id="rx-stats" class="muted"></div>
+    <div id="rx-controls" class="rx-bar">
+      <button class="btn btn-green" onclick="rxConnectNow()">Connect</button>
+      <button class="btn btn-red" onclick="rxDisconnect()">Disconnect</button>
+      <button class="btn btn-slate" onclick="rxFullscreen()">Full screen</button>
+      <button id="rx-enable" class="btn btn-green hidden" onclick="enableAudio()">Enable audio playback</button>
+    </div>
+    <div id="rx-diag" class="muted"></div>
+  </section>
+  <!--@/receiver-->
+
+</div>
+
+<script>
+/* ===== shared: constants, encoding, WebCrypto helpers, SPAKE2 pairing, caches, policies ===== */
+const PROTOCOL = 3;
+const T = Object.assign({
+  heartbeatMs: 5000, answerPollMs: 1000, pairPollMs: 1000, statsMs: 2000, governorMs: 5000,
+  disconnectMs: 4000, restartWaitMs: 15000, iceGatherMs: 3000, retryBaseMs: 1000, retryMaxMs: 20000,
+  adaptCooldownMs: 20000, receiverGraceMs: 4000, doctorMs: 20000, resumeWaitMs: 12000, pinWaitMs: 20000,
+  rxIdleMs: 2000, rxNegotiateMs: 1000, rxConnectedMs: 3000, rxRetryBaseMs: 1000, rxRetryMaxMs: 15000,
+  apiTimeoutMs: 5000
+}, globalThis.PS_TIMING || {});
+let ICE_SERVERS = [];
+let RELAY_INFO = null;
+
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const utf8 = s => enc.encode(s);
+const toText = b => dec.decode(b);
+
+function setStatus(id, text, tone) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = tone === 'ok' ? '#34d399' : tone === 'bad' ? '#f87171' : '#94a3b8';
+}
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function hex(bytes) { return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(''); }
+function unhex(h) { const out = new Uint8Array(h.length / 2); for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16); return out; }
+function randomBytes(n) { return crypto.getRandomValues(new Uint8Array(n)); }
+function randomId(n) { return hex(randomBytes(n)); }
+function concat(...parts) {
+  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+function lp(bytes) { const len = new Uint8Array(4); new DataView(len.buffer).setUint32(0, bytes.length); return concat(len, bytes); }
+function bigOf(bytes) { let v = 0n; for (const x of bytes) v = (v << 8n) | BigInt(x); return v; }
+function bigBytes(v, len) { const out = new Uint8Array(len || 32); for (let i = out.length - 1; i >= 0; i--) { out[i] = Number(v & 0xffn); v >>= 8n; } return out; }
+function constEq(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function api(method, path, body, headers) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), T.apiTimeoutMs);
+  let res;
+  try {
+    const h = Object.assign(body !== undefined ? { 'Content-Type': 'application/json' } : {}, headers || {});
+    res = await fetch(path, { method, headers: h, body: body !== undefined ? JSON.stringify(body) : undefined,
+                              cache: 'no-store', signal: ctl.signal });
+  } catch (err) {
+    const e = new Error(err.name === 'AbortError' ? 'relay did not answer in time' : 'relay unreachable');
+    e.status = 0;
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = new Error(data.error || ('HTTP ' + res.status));
+    e.status = res.status;
+    throw e;
+  }
+  return data;
+}
+
+async function loadRelayInfo() {
+  const info = await api('GET', '/api/info');
+  RELAY_INFO = info;
+  ICE_SERVERS = info.ice_servers || [];
+  if (info.protocol !== PROTOCOL) {
+    setStatus('relay-badge', 'Relay and page versions differ. Re-extract the whole PeerStream folder.', 'bad');
+    throw new Error('protocol mismatch');
+  }
+  setStatus('relay-badge', 'Relay ' + info.relay_id + ' on port ' + info.port, 'ok');
+  return info;
+}
+
+function waitForIce(pc, timeoutMs) {
+  return new Promise(resolve => {
+    if (pc.iceGatheringState === 'complete') return resolve();
+    let done = false, timer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      pc.removeEventListener('icegatheringstatechange', check);
+      resolve();
+    };
+    const check = () => { if (pc.iceGatheringState === 'complete') finish(); };
+    timer = setTimeout(finish, timeoutMs);
+    pc.addEventListener('icegatheringstatechange', check);
+  });
+}
+
+/* ----- WebCrypto: hashes, HMAC, HKDF, AES-256-GCM (all built into the browser) ----- */
+async function sha(alg, bytes) { return new Uint8Array(await crypto.subtle.digest(alg, bytes)); }
+async function hmac(key, data) {
+  const k = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return new Uint8Array(await crypto.subtle.sign('HMAC', k, data));
+}
+async function hkdf(ikm, salt, info) {
+  const k = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info: utf8(info) }, k, 256));
+}
+function aadOffer(sid, offerId, kind, mode) { return 'offer|' + sid + '|' + offerId + '|' + kind + '|' + mode; }
+function aadAnswer(sid, offerId) { return 'answer|' + sid + '|' + offerId; }
+async function seal(key, aad, plain) {
+  const iv = randomBytes(12);
+  const k = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['encrypt']);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: utf8(aad), tagLength: 128 }, k, plain));
+  return { iv: hex(iv), ct: hex(ct) };
+}
+async function openSealed(key, aad, sealed) {
+  const k = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['decrypt']);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unhex(sealed.iv), additionalData: utf8(aad), tagLength: 128 }, k, unhex(sealed.ct)));
+}
+
+/* ----- SPAKE2 over P-256 (audited @noble/curves, bundled locally): the code is never sent, and
+   an eavesdropper cannot test guesses offline. Each attempt allows one guess, and the relay locks
+   the code after repeated wrong attempts. ----- */
+let PAKE = null;
+function modPow(b, e, m) {
+  let r = 1n;
+  b %= m;
+  while (e > 0n) { if (e & 1n) r = r * b % m; b = b * b % m; e >>= 1n; }
+  return r;
+}
+async function pakeParams() {
+  if (PAKE) return PAKE;
+  const { p256 } = PSCrypto;
+  const { p, a, b, n } = p256.CURVE;
+  const P = p256.ProjectivePoint;
+  async function derive(seed) {      // try-and-increment: a point nobody knows the discrete log of
+    for (let ctr = 0; ctr < 256; ctr++) {
+      const x = bigOf(await sha('SHA-256', utf8(seed + '|' + ctr))) % p;
+      const rhs = (x * x % p * x + a * x + b) % p;
+      const y = modPow(rhs, (p + 1n) / 4n, p);
+      if (y * y % p === rhs) return P.fromAffine({ x, y: y % 2n === 0n ? y : p - y });
+    }
+    throw new Error('point derivation failed');
+  }
+  PAKE = { P, n, G: P.BASE, M: await derive('PeerStream PAKE v1 M'), N: await derive('PeerStream PAKE v1 N') };
+  return PAKE;
+}
+async function scalarFrom(text) {
+  const { n } = await pakeParams();
+  return bigOf(await sha('SHA-512', utf8(text))) % (n - 1n) + 1n;
+}
+async function randomScalar() {
+  const { n } = await pakeParams();
+  return bigOf(randomBytes(48)) % (n - 1n) + 1n;
+}
+async function pinScalars(pin, saltHex) {
+  return { w0: await scalarFrom('w0|' + pin + '|' + saltHex), w1: await scalarFrom('w1|' + pin + '|' + saltHex) };
+}
+async function pakeSenderStart(pin, saltHex) {
+  const { G, M } = await pakeParams();
+  const { w0, w1 } = await pinScalars(pin, saltHex);
+  const x = await randomScalar();
+  const X = G.multiply(x).add(M.multiply(w0));
+  return { x, w0, w1, saltHex, Xhex: hex(X.toBytes(true)) };
+}
+async function pakeReceiverRespond(pin, saltHex, Xhex) {
+  const { P, G, M, N } = await pakeParams();
+  const { w0, w1 } = await pinScalars(pin, saltHex);
+  const X = P.fromBytes(unhex(Xhex));
+  const y = await randomScalar();
+  const Y = G.multiply(y).add(N.multiply(w0));
+  return { Yhex: hex(Y.toBytes(true)), Z: X.subtract(M.multiply(w0)).multiply(y), V: G.multiply(w1).multiply(y), w0, w1 };
+}
+async function pakeSenderFinish(st, Yhex) {
+  const { P, N } = await pakeParams();
+  const base = P.fromBytes(unhex(Yhex)).subtract(N.multiply(st.w0));
+  return { Z: base.multiply(st.x), V: base.multiply(st.w1) };
+}
+async function pakeKeys(Xhex, Yhex, Z, V, w0, w1, saltHex) {
+  const transcript = concat(lp(utf8('PeerStream PAKE v1')), lp(unhex(Xhex)), lp(unhex(Yhex)),
+    lp(Z.toBytes(true)), lp(V.toBytes(true)), lp(bigBytes(w0)), lp(bigBytes(w1)));
+  const K = await sha('SHA-256', transcript);
+  const salt = unhex(saltHex);
+  const d = info => hkdf(K, salt, info);
+  return { kcA: await d('confirm A'), kcB: await d('confirm B'), kA2B: await d('seal A to B'),
+           kB2A: await d('seal B to A'), resume: await d('resume key'), device: await d('device id') };
+}
+async function confirmA(keys, Xhex, Yhex) { return hex(await hmac(keys.kcA, concat(utf8('A'), unhex(Xhex), unhex(Yhex)))); }
+async function confirmB(keys, Xhex, Yhex) { return hex(await hmac(keys.kcB, concat(utf8('B'), unhex(Yhex), unhex(Xhex)))); }
+async function resumeKeys(resumeKey, sid) {
+  return { kA2B: await hkdf(resumeKey, utf8(sid), 'resume seal A to B'), kB2A: await hkdf(resumeKey, utf8(sid), 'resume seal B to A') };
+}
+async function resumeProof(resumeKey, sid, nonce) { return hex(await hmac(resumeKey, utf8('resume ' + sid + ' ' + nonce))); }
+function randomPin() {
+  for (;;) {
+    const v = crypto.getRandomValues(new Uint32Array(1))[0];
+    if (v < 4294000000) return String(v % 1000000).padStart(6, '0');   // rejection sampling: no bias
+  }
+}
+
+/* ----- caches and policies ----- */
+class LruTtl {
+  constructor(max, ttlMs) { this.max = max; this.ttl = ttlMs; this.map = new Map(); }
+  set(key, value) {
+    this.map.delete(key);
+    this.map.set(key, { value, at: Date.now() });
+    while (this.map.size > this.max) this.map.delete(this.map.keys().next().value);
+  }
+  get(key) {
+    const hit = this.map.get(key);
+    if (!hit) return undefined;
+    if (Date.now() - hit.at > this.ttl) { this.map.delete(key); return undefined; }
+    this.map.delete(key);
+    this.map.set(key, hit);
+    return hit.value;
+  }
+  prune() {
+    const cutoff = Date.now() - this.ttl;
+    for (const [k, v] of this.map) if (v.at < cutoff) this.map.delete(k);
+  }
+  clear() { this.map.clear(); }
+}
+function pressure(used, limit) {
+  const r = used / limit;
+  return r >= 0.85 ? 'critical' : r >= 0.7 ? 'high' : 'ok';
+}
+function heapState() {
+  const m = globalThis.performance && performance.memory;
+  return m && m.jsHeapSizeLimit ? pressure(m.usedJSHeapSize, m.jsHeapSizeLimit) : 'unknown';
+}
+function backoffDelay(attempt, baseMs, maxMs, rnd = Math.random) {
+  const exp = Math.min(maxMs, baseMs * Math.pow(2, Math.max(0, attempt - 1)));
+  return Math.round(exp * (0.8 + 0.4 * rnd()));
+}
+function summarizeOutbound(report, prev, nowMs) {
+  let out = null, rin = null, pair = null;
+  report.forEach(s => {
+    if (s.type === 'outbound-rtp' && s.kind === 'video') out = s;
+    if (s.type === 'remote-inbound-rtp' && s.kind === 'video') rin = s;
+    if (s.type === 'candidate-pair' && s.nominated) pair = s;
+  });
+  if (!out) return { sample: null, raw: prev };
+  const bytes = typeof out.bytesSent === 'number' ? out.bytesSent : null;
+  const ts = typeof out.timestamp === 'number' ? out.timestamp : nowMs;
+  let mbps = null;
+  if (prev && prev.bytes != null && bytes != null && ts > prev.ts) mbps = ((bytes - prev.bytes) * 8) / ((ts - prev.ts) / 1000) / 1e6;
+  const rttSec = rin && typeof rin.roundTripTime === 'number' ? rin.roundTripTime
+    : (pair && typeof pair.currentRoundTripTime === 'number' ? pair.currentRoundTripTime : null);
+  return {
+    sample: {
+      mbps, fps: typeof out.framesPerSecond === 'number' ? out.framesPerSecond : null,
+      width: out.frameWidth != null ? out.frameWidth : null, height: out.frameHeight != null ? out.frameHeight : null,
+      limit: out.qualityLimitationReason || null, rtt: rttSec != null ? rttSec * 1000 : null,
+      lossPct: rin && typeof rin.fractionLost === 'number' ? rin.fractionLost * 100 : null,
+      jitterMs: rin && typeof rin.jitter === 'number' ? rin.jitter * 1000 : null
+    },
+    raw: { bytes, ts }
+  };
+}
+/* Resolution policy: only sustained CPU limits step resolution down; cooldown and hysteresis apply;
+   bandwidth limits never change resolution (congestion control lowers the bitrate). Capped at 2x. */
+function adaptStep(state, sample, nowMs, targetFps) {
+  const s = Object.assign({ scale: 1, cpuTicks: 0, calmTicks: 0, lastChangeMs: -Infinity, changed: false }, state || {});
+  s.changed = false;
+  if (!sample) return s;
+  if (sample.limit === 'cpu') { s.cpuTicks += 1; s.calmTicks = 0; }
+  else if (sample.limit === 'none') { s.calmTicks += 1; s.cpuTicks = 0; }
+  else { s.cpuTicks = 0; s.calmTicks = 0; }
+  const cooled = nowMs - s.lastChangeMs >= T.adaptCooldownMs;
+  if (cooled && s.cpuTicks >= 3 && s.scale < 2) {
+    s.scale = Math.min(2, s.scale * 1.25); s.cpuTicks = 0; s.lastChangeMs = nowMs; s.changed = true;
+  } else if (cooled && s.calmTicks >= 15 && s.scale > 1 && sample.fps != null && sample.fps >= targetFps * 0.9) {
+    s.scale = Math.max(1, s.scale / 1.25); s.calmTicks = 0; s.lastChangeMs = nowMs; s.changed = true;
+  }
+  return s;
+}
+
+</script>
+<!--@sender-->
+<script>
+/* ===== sending build (sending PC) ===== */
+const tx = {
+  running: false, stream: null, pc: null, sid: null, token: '', relayId: '', seq: 0,
+  pin: '', saltHex: '', pake: null, lastY: null, attempts: 0, session: null, busy: false,
+  failures: 0, wantAudio: false, targetFps: 60, configFps: 60, adapt: null, statsRaw: null,
+  pairing: false, seenNonces: new Set(), lastRxSeen: 0, level: 'ok',
+  timers: [], answerTimer: null, recoverTimer: null, graceTimer: null,
+  stats: new LruTtl(120, 600000), doctorTimer: null
+};
+
+function auth() { return { 'X-PeerStream-Token': tx.token }; }
+function loadDevices() { try { return JSON.parse(localStorage.getItem('ps_devices_tx') || '{}'); } catch (e) { return {}; } }
+function saveDevices(map) { localStorage.setItem('ps_devices_tx', JSON.stringify(map)); }
+function showDevices() {
+  const n = Object.keys(loadDevices()).length;
+  setStatus('devices-info', n ? n + ' receiving PC(s) paired. They reconnect without a code.' : 'No receiving PC has paired yet.');
+}
+function forgetDevices() { localStorage.removeItem('ps_devices_tx'); showDevices(); }
+function rememberDeviceTx(deviceId, resumeKeyHex) {
+  const map = loadDevices();
+  map[deviceId] = resumeKeyHex;
+  saveDevices(map);
+  showDevices();
+}
+
+function ceilingBps() {
+  const v = $('set-bitrate').value;
+  if (v !== 'auto') return parseInt(v, 10) * 1000000;
+  const h = parseInt($('set-res').value, 10);
+  const fps = parseInt($('set-fps').value, 10);
+  const mbps = h >= 1440 ? 30 : h >= 1080 ? 20 : 8;
+  return Math.round((fps >= 120 ? mbps * 1.25 : mbps) * 1000000);
+}
+function tuneSender(pc) {
+  for (const sender of pc.getSenders()) {
+    if (!sender.track) continue;
+    const p = sender.getParameters();
+    p.encodings = p.encodings && p.encodings.length ? p.encodings : [{}];
+    p.encodings[0].priority = 'high';
+    p.encodings[0].networkPriority = 'high';
+    if (sender.track.kind === 'video') {
+      p.encodings[0].maxBitrate = ceilingBps();
+      p.degradationPreference = 'maintain-framerate';
+    }
+    sender.setParameters(p).catch(() => {});
+  }
+}
+function stopTracks() {
+  if (tx.stream) tx.stream.getTracks().forEach(t => t.stop());
+  tx.stream = null;
+}
+
+async function startSharing() {
+  if (tx.running) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    return setStatus('tx-status', 'Screen capture is not available in this browser. Use Chrome or Edge.', 'bad');
+  }
+  const fps = parseInt($('set-fps').value, 10);
+  const height = parseInt($('set-res').value, 10);
+  const wantAudio = $('set-audio').checked;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: fps, max: fps }, height: { ideal: height, max: height }, cursor: 'always' },
+      audio: wantAudio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
+      systemAudio: 'include'
+    });
+  } catch (err) {
+    return setStatus('tx-status', 'Capture was cancelled or blocked: ' + err.message, 'bad');
+  }
+  const video = stream.getVideoTracks()[0];
+  if (!video) {
+    stream.getTracks().forEach(t => t.stop());
+    return setStatus('tx-status', 'No video was captured. Choose a screen or window.', 'bad');
+  }
+  tx.stream = stream;
+  tx.wantAudio = wantAudio;
+  tx.configFps = fps;
+  tx.targetFps = fps;
+  tx.running = true;
+  tx.failures = 0;
+  video.contentHint = 'motion';
+  video.onended = () => stopSharing('Capture ended. Press Start sharing to share again.');
+  const preview = $('preview');
+  preview.srcObject = stream;
+  preview.classList.remove('hidden');
+  preview.play().catch(() => {});
+  $('start-share').disabled = true;
+  $('stop-share').disabled = false;
+  setStatus('tx-status', 'Registering with the relay...');
+  try {
+    await registerSession();
+    await issuePin();
+    startLoops();
+  } catch (err) {
+    scheduleRecover('start failed: ' + err.message);
+  }
+}
+
+async function registerSession() {
+  const r = await api('POST', '/api/sender/sessions', {});
+  tx.sid = r.session_id;
+  tx.token = r.sender_token;
+  tx.relayId = r.relay_id || '';
+  tx.seq = 0;
+  tx.lastRxSeen = 0;
+  tx.session = null;
+  tx.seenNonces = new Set();
+}
+
+/* A new six-digit code: a new random salt and a new SPAKE2 start, published to the relay. */
+async function issuePin() {
+  tx.pin = randomPin();
+  tx.saltHex = randomId(16);
+  tx.pake = await pakeSenderStart(tx.pin, tx.saltHex);
+  tx.lastY = null;
+  tx.attempts = 0;
+  await api('POST', '/api/sender/sessions/' + tx.sid + '/pake', { X: tx.pake.Xhex, salt: tx.saltHex }, auth());
+  $('pin-code').textContent = tx.pin.split('').join(' ');
+  setStatus('pin-info', 'Waiting for the receiving PC to enter this code.');
+  setStatus('tx-status', 'Code ready. Enter it on the receiving PC.', 'ok');
+}
+async function newPin() {
+  if (!tx.running || !tx.sid) return;
+  await issuePin().catch(err => setStatus('tx-status', 'Could not make a new code: ' + err.message, 'bad'));
+}
+
+function startLoops() {
+  stopLoops();
+  tx.timers.push(setInterval(pairingTick, T.pairPollMs));
+  tx.timers.push(setInterval(resumeTick, T.pairPollMs));
+  tx.timers.push(setInterval(heartbeatTick, T.heartbeatMs));
+  tx.timers.push(setInterval(statsTick, T.statsMs));
+  tx.timers.push(setInterval(governorTick, T.governorMs));
+}
+function stopLoops() {
+  tx.timers.forEach(clearInterval);
+  tx.timers = [];
+}
+
+/* Pairing: the receiving PC proves it knows the code. Both sides must match before any offer is sent. */
+async function pairingTick() {
+  if (!tx.running || !tx.sid || tx.busy || !tx.pake) return;
+  let r;
+  try { r = await api('GET', '/api/sender/sessions/' + tx.sid + '/pake-reply', undefined, auth()); }
+  catch (err) { return handleSessionError(err); }
+  if (!r.reply || r.reply.Y === tx.lastY) return;
+  tx.lastY = r.reply.Y;
+  try {
+    const fin = await pakeSenderFinish(tx.pake, r.reply.Y);
+    const keys = await pakeKeys(tx.pake.Xhex, r.reply.Y, fin.Z, fin.V, tx.pake.w0, tx.pake.w1, tx.saltHex);
+    const cB = await confirmB(keys, tx.pake.Xhex, r.reply.Y);
+    if (!constEq(cB, r.reply.cB)) {
+      const res = await api('POST', '/api/sender/sessions/' + tx.sid + '/pake-result', { ok: false }, auth());
+      if (res.locked) {
+        setStatus('tx-status', 'Too many wrong codes. A new code was made. Enter the new code on the receiving PC.', 'bad');
+        return issuePin();
+      }
+      setStatus('pin-info', 'A wrong code was entered (' + res.attempts + ' of 5 wrong attempts).');
+      return;
+    }
+    await api('POST', '/api/sender/sessions/' + tx.sid + '/pake-result', { ok: true }, auth());
+    const cA = await confirmA(keys, tx.pake.Xhex, r.reply.Y);
+    const deviceId = hex(keys.device).slice(0, 32);
+    tx.session = { mode: 'pin', a2b: keys.kA2B, b2a: keys.kB2A, cA, deviceId, resumeKeyHex: hex(keys.resume) };
+    setStatus('pin-info', 'Receiving PC verified. Connecting...');
+    await sendOffer('fresh', tx.session);
+    await issuePin();                 // the code is single use: make a new one for the next receiving PC
+  } catch (err) {
+    setStatus('tx-status', 'Pairing failed: ' + err.message, 'bad');
+    tx.lastY = null;
+  }
+}
+
+/* Reconnect without the code: a paired receiving PC proves it holds its device key. */
+async function resumeTick() {
+  if (!tx.running || !tx.sid || tx.busy) return;
+  let r;
+  try { r = await api('GET', '/api/sender/sessions/' + tx.sid + '/resume', undefined, auth()); }
+  catch (err) { return handleSessionError(err); }
+  const req = r.resume;
+  if (!req || tx.seenNonces.has(req.nonce)) return;
+  tx.seenNonces.add(req.nonce);
+  if (tx.seenNonces.size > 500) tx.seenNonces = new Set([req.nonce]);
+  const map = loadDevices();
+  if (!map[req.device_id]) return;
+  const resumeKey = unhex(map[req.device_id]);
+  const expected = await resumeProof(resumeKey, tx.sid, req.nonce);
+  if (!constEq(expected, req.proof)) return;
+  const keys = await resumeKeys(resumeKey, tx.sid);
+  tx.session = { mode: 'resume', a2b: keys.kA2B, b2a: keys.kB2A, cA: null, deviceId: req.device_id, resumeKeyHex: map[req.device_id] };
+  setStatus('tx-status', 'Paired receiving PC is back. Reconnecting...');
+  await sendOffer('fresh', tx.session).catch(err => scheduleRecover('resume failed: ' + err.message));
+}
+
+/* Publish an offer, encrypted under the session keys. The answer is decrypted the same way. */
+async function sendOffer(kind, sess) {
+  if (!sess) return;
+  tx.busy = true;
+  try {
+    if (kind === 'fresh') {
+      closeTxPc();
+      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      tx.pc = pc;
+      pc.onconnectionstatechange = () => onTxState(pc);
+      tx.stream.getTracks().forEach(t => pc.addTrack(t, tx.stream));
+    }
+    const pc = tx.pc;
+    await pc.setLocalDescription(await pc.createOffer(kind === 'restart' ? { iceRestart: true } : undefined));
+    await waitForIce(pc, T.iceGatherMs);
+    tuneSender(pc);
+    tx.seq += 1;
+    const offerId = randomId(6);
+    const sealed = await seal(sess.a2b, aadOffer(tx.sid, offerId, kind, sess.mode),
+      utf8(JSON.stringify({ type: 'offer', sdp: pc.localDescription.sdp })));
+    const body = { offer_id: offerId, seq: tx.seq, kind, mode: sess.mode, sealed };
+    if (sess.mode === 'pin') body.cA = sess.cA;
+    await api('POST', '/api/sender/sessions/' + tx.sid + '/offer', body, auth());
+    setStatus('tx-status', 'Offer sent. Waiting for the receiving PC...');
+    startAnswerPoll(pc, offerId, sess, kind);
+  } finally {
+    tx.busy = false;
+  }
+}
+
+function startAnswerPoll(pc, offerId, sess, kind) {
+  clearInterval(tx.answerTimer);
+  const started = Date.now();
+  let inFlight = false;
+  tx.answerTimer = setInterval(async () => {
+    if (inFlight || tx.pc !== pc || !tx.running) return;
+    if (kind === 'restart' && Date.now() - started > T.restartWaitMs) {
+      clearInterval(tx.answerTimer);
+      sendOffer('fresh', sess).catch(err => scheduleRecover(err.message));
+      return;
+    }
+    inFlight = true;
+    try {
+      const r = await api('GET', '/api/sender/sessions/' + tx.sid + '/answer?offer_id=' + offerId, undefined, auth());
+      if (!r.ready) return;
+      clearInterval(tx.answerTimer);
+      try {
+        const plain = await openSealed(sess.b2a, aadAnswer(tx.sid, offerId), r.sealed);
+        const ans = JSON.parse(toText(plain));
+        await pc.setRemoteDescription({ type: 'answer', sdp: ans.sdp });
+        setStatus('tx-status', 'Receiving PC answered. Connecting...');
+        if (sess.mode === 'pin') rememberDeviceTx(sess.deviceId, sess.resumeKeyHex);
+      } catch (err) {
+        if (tx.pc === pc) scheduleRecover('answer could not be verified');
+      }
+    } catch (err) {
+      handleSessionError(err, pc);
+    } finally {
+      inFlight = false;
+    }
+  }, T.answerPollMs);
+}
+
+function handleSessionError(err, pc) {
+  if (err.status === 409) {
+    clearInterval(tx.answerTimer);
+    stopSharing('Another sending session took over this relay. Sharing stopped here.');
+  } else if (err.status === 404) {
+    clearInterval(tx.answerTimer);
+    tx.sid = null;
+    scheduleRecover('relay restarted');
+  } else if (err.status === 403) {
+    clearInterval(tx.answerTimer);
+    stopSharing('The relay rejected this sending PC. Press Start sharing again.');
+  }
+}
+
+async function heartbeatTick() {
+  if (!tx.running || !tx.sid || tx.busy) return;
+  try {
+    const hb = await api('POST', '/api/sender/sessions/' + tx.sid + '/heartbeat', {}, auth());
+    tx.relayId = hb.relay_id || tx.relayId;   // a new relay ID after a restart is normal; the port bind prevents a second relay
+    if (hb.receiver_state && hb.receiver_seen > tx.lastRxSeen) {
+      tx.lastRxSeen = hb.receiver_seen;
+      if (['failed', 'disconnected', 'need-restart'].includes(hb.receiver_state) && tx.session) {
+        restartIce('receiving PC reported ' + hb.receiver_state);
+      }
+    }
+  } catch (err) {
+    handleSessionError(err);
+  }
+}
+
+async function restartIce(reason) {
+  if (!tx.running || !tx.pc || !tx.sid || !tx.session) return;
+  if (tx.busy) { setTimeout(() => restartIce(reason), 300); return; }
+  setStatus('tx-status', 'Re-negotiating the connection (' + reason + ')...');
+  try {
+    await sendOffer('restart', tx.session);
+  } catch (err) {
+    scheduleRecover('restart failed: ' + err.message);
+  }
+}
+
+function scheduleRecover(reason) {
+  if (!tx.running) return;
+  clearTimeout(tx.recoverTimer);
+  tx.failures += 1;
+  const delay = backoffDelay(tx.failures, T.retryBaseMs, T.retryMaxMs);
+  setStatus('tx-status', 'Reconnecting (' + reason + ') in ' + Math.round(delay / 1000) + ' s...', 'bad');
+  tx.recoverTimer = setTimeout(recoverNow, delay);
+}
+async function recoverNow() {
+  if (!tx.running) return;
+  if (tx.busy) { tx.recoverTimer = setTimeout(recoverNow, 500); return; }
+  try {
+    if (!tx.sid) {
+      await registerSession();
+      await issuePin();
+      startLoops();
+    }
+    if (tx.session) await sendOffer('fresh', tx.session);
+  } catch (err) {
+    scheduleRecover(err.message);
+  }
+}
+
+function onTxState(pc) {
+  if (pc !== tx.pc || !tx.running) return;
+  const st = pc.connectionState;
+  if (st === 'connected') {
+    clearTimeout(tx.graceTimer);
+    clearTimeout(tx.doctorTimer);
+    tx.failures = 0;
+    setStatus('tx-status', 'Streaming to the receiving PC.', 'ok');
+    setStatus('tx-doctor', '');
+    startStats(pc);
+  } else if (st === 'connecting' || st === 'new') {
+    setStatus('tx-status', 'Connecting to the receiving PC...');
+    clearTimeout(tx.doctorTimer);
+    tx.doctorTimer = setTimeout(() => doctor(pc), T.doctorMs);
+  } else if (st === 'disconnected') {
+    setStatus('tx-status', 'Network interrupted. Waiting for the connection to recover...', 'bad');
+    clearTimeout(tx.graceTimer);
+    tx.graceTimer = setTimeout(() => {
+      if (tx.pc === pc && pc.connectionState === 'disconnected') restartIce('network interrupted');
+    }, T.disconnectMs);
+  } else if (st === 'failed') {
+    stopStats();
+    restartIce('connection failed');
+  }
+}
+
+/* Connection doctor: explains a stalled connection instead of looping silently. */
+async function doctor(pc) {
+  if (tx.pc !== pc || pc.connectionState === 'connected') return;
+  let paired = false, types = [];
+  try {
+    (await pc.getStats()).forEach(s => {
+      if (s.type === 'candidate-pair' && (s.nominated || s.state === 'succeeded')) paired = true;
+      if (s.type === 'local-candidate') types.push(s.candidateType);
+    });
+  } catch (e) { /* stats unavailable */ }
+  setStatus('tx-doctor', paired ? 'A path was found but the media has not started yet.'
+    : 'No network path between the two PCs was found. Check that both are on the same network and that UDP is allowed '
+      + 'through the firewall, or set up a local TURN server (see the README).', 'bad');
+}
+
+function closeTxPc() {
+  clearTimeout(tx.graceTimer);
+  clearTimeout(tx.doctorTimer);
+  clearInterval(tx.answerTimer);
+  stopStats();
+  if (tx.pc) {
+    tx.pc.onconnectionstatechange = null;
+    try { tx.pc.close(); } catch (e) {}
+    tx.pc = null;
+  }
+}
+
+function startStats(pc) {
+  stopStats();
+  tx.adapt = { scale: 1, cpuTicks: 0, calmTicks: 0, lastChangeMs: -Infinity, changed: false };
+  tx.statsRaw = null;
+  tx.statsPc = pc;
+}
+function stopStats() {
+  tx.adapt = null;
+  tx.statsRaw = null;
+  tx.statsPc = null;
+}
+async function statsTick() {
+  const pc = tx.statsPc;
+  if (!pc || tx.pc !== pc || pc.connectionState !== 'connected' || !tx.adapt) return;
+  let report;
+  try { report = await pc.getStats(); } catch (e) { return; }
+  const res = summarizeOutbound(report, tx.statsRaw, Date.now());
+  tx.statsRaw = res.raw;
+  if (!res.sample) return;
+  tx.stats.set(Date.now(), res.sample);
+  tx.adapt = adaptStep(tx.adapt, res.sample, Date.now(), tx.targetFps);
+  if (tx.adapt.changed) applyScale(pc, tx.adapt.scale);
+  renderStats(res.sample);
+}
+function applyScale(pc, scale) {
+  const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+  if (!sender) return;
+  const p = sender.getParameters();
+  if (!p.encodings || !p.encodings.length) return;
+  p.encodings[0].scaleResolutionDownBy = scale;
+  sender.setParameters(p).catch(() => {});
+}
+function audioSending() {
+  return !!tx.pc && tx.pc.getSenders().some(s => s.track && s.track.kind === 'audio' && s.track.readyState === 'live');
+}
+function renderStats(s) {
+  const f = (v, d) => (v == null ? '—' : v.toFixed(d));
+  const audio = audioSending() ? 'sending' : (tx.wantAudio ? 'NOT sending (no audio track)' : 'off');
+  const scale = tx.adapt ? tx.adapt.scale.toFixed(2) : '1.00';
+  setStatus('tx-stats', 'Sending ' + f(s.mbps, 1) + ' Mbps · ' + f(s.fps, 0) + ' fps · ' +
+    (s.width ? s.width + '×' + s.height : '—') + ' · limited by ' + (s.limit || '—') +
+    ' · RTT ' + f(s.rtt, 0) + ' ms · loss ' + f(s.lossPct, 1) + '% · jitter ' + f(s.jitterMs, 1) +
+    ' ms · resolution ÷' + scale + ' · audio ' + audio + ' · memory ' + heapState());
+}
+
+/* Memory governor: when the browser heap is close to its limit, shed video work and drop cached samples. */
+async function governorTick() {
+  const level = heapState();
+  tx.stats.prune();
+  if (level === 'critical' && tx.level !== 'critical') {
+    tx.level = 'critical';
+    tx.stats.clear();
+    const track = tx.stream && tx.stream.getVideoTracks()[0];
+    if (track && track.applyConstraints) track.applyConstraints({ frameRate: { ideal: 30, max: 30 } }).catch(() => {});
+  } else if (level !== 'critical' && tx.level === 'critical') {
+    tx.level = 'ok';
+    const track = tx.stream && tx.stream.getVideoTracks()[0];
+    if (track && track.applyConstraints) track.applyConstraints({ frameRate: { ideal: tx.configFps, max: tx.configFps } }).catch(() => {});
+  }
+}
+
+async function stopSharing(message) {
+  const sid = tx.sid, token = tx.token;
+  tx.running = false;
+  stopLoops();
+  clearTimeout(tx.recoverTimer);
+  closeTxPc();
+  stopTracks();
+  tx.sid = null; tx.token = ''; tx.seq = 0; tx.failures = 0; tx.busy = false; tx.lastRxSeen = 0;
+  tx.session = null; tx.pake = null; tx.level = 'ok';
+  if (sid) api('POST', '/api/sender/sessions/' + sid + '/stop', {}, { 'X-PeerStream-Token': token }).catch(() => {});
+  const preview = $('preview');
+  preview.srcObject = null;
+  preview.classList.add('hidden');
+  $('start-share').disabled = false;
+  $('stop-share').disabled = true;
+  $('pin-code').textContent = '- - - - - -';
+  setStatus('tx-status', message || 'Not sharing.', message ? 'bad' : '');
+  setStatus('tx-stats', '');
+  setStatus('tx-doctor', '');
+  setStatus('pin-info', '');
+}
+
+function renderAddresses(info) {
+  const addrs = info.addresses || [];
+  const warnings = (info.warnings || []).join('\n');
+  setStatus('pin-info', addrs.length ? 'Receiving PC address: http://' + addrs[0] + ':' + info.port + '/' : 'No LAN address found. Check Wi-Fi or Ethernet.');
+  setStatus('tx-doctor', warnings);
+}
+
+async function bootSender() {
+  window.addEventListener('online', () => {
+    if (tx.running && (!tx.pc || tx.pc.connectionState !== 'connected')) scheduleRecover('network is back');
+  });
+  if (location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+    setStatus('tx-status', 'This page works only on the sending PC. Open http://localhost:' + location.port + '/share there.', 'bad');
+  }
+  showDevices();
+  try {
+    const info = await loadRelayInfo();
+    renderAddresses(info);
+    if (!tx.running) setStatus('tx-status', 'Ready. Press Start sharing.');
+  } catch (err) {
+    setStatus('tx-status', 'Cannot reach the relay: ' + err.message, 'bad');
+  }
+}
+bootSender();
+</script>
+<!--@/sender-->
+
+<!--@receiver-->
+<script>
+/* ===== receiving build (receiving PC, Browser Source) ===== */
+const rx = {
+  sid: null, lastSeq: 0, answeredId: null, pc: null, remote: null, graceTimer: null, statsTimer: null,
+  failures: 0, stopped: false, reported: '', audioSeen: false, loopRunning: false,
+  pinSession: null, pendingResume: null, resumeTriedFor: null, resumeFailedFor: null,
+  pinBusy: false, pinMsgAt: 0, resumeSession: null, resumeAnsweredFor: null, userStopped: false,
+  reconnects: 0, lastError: '', relayOk: false, lastIn: null, stats: new LruTtl(120, 600000)
+};
+
+function rxDevice() { try { return JSON.parse(localStorage.getItem('ps_device_rx') || 'null'); } catch (e) { return null; } }
+function rxRemember(deviceId, resumeKeyHex) { localStorage.setItem('ps_device_rx', JSON.stringify({ deviceId, resumeKeyHex })); }
+function rxSay(text, tone) {
+  setStatus('rx-status', text, tone);
+  if (tone === 'bad') { rx.pinMsgAt = Date.now(); rx.lastError = text; }
+}
+function rxLive() { return !!rx.pc && rx.pc.connectionState === 'connected'; }
+function rxPinBox(show) { $('rx-pin-box').classList.toggle('hidden', !show); }
+
+function rxReport(state) {
+  if (!rx.sid) return;
+  if (state === rx.reported && state !== 'need-restart') return;
+  rx.reported = state;
+  api('POST', '/api/sessions/' + rx.sid + '/status', { state }).catch(() => {});
+}
+
+function rxClosePc() {
+  clearTimeout(rx.graceTimer);
+  clearInterval(rx.statsTimer);
+  if (rx.pc) {
+    rx.pc.onconnectionstatechange = null;
+    rx.pc.ontrack = null;
+    try { rx.pc.close(); } catch (e) {}
+    rx.pc = null;
+  }
+  rx.remote = null;
+  rx.audioSeen = false;
+}
+function rxNewPc() {
+  if (rx.pc) rx.reconnects += 1;
+  rxClosePc();
+  rx.lastIn = null;
+  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  rx.pc = pc;
+  rx.remote = new MediaStream();
+  pc.ontrack = e => rxOnTrack(pc, e);
+  pc.onconnectionstatechange = () => rxOnState(pc);
+  return pc;
+}
+function rxOnTrack(pc, e) {
+  if (pc !== rx.pc || !rx.remote) return;
+  if (!rx.remote.getTracks().includes(e.track)) rx.remote.addTrack(e.track);
+  if (e.track.kind === 'audio') rx.audioSeen = true;
+  const v = $('remote');
+  if (v.srcObject !== rx.remote) v.srcObject = rx.remote;
+  v.play().catch(() => {
+    $('rx-enable').classList.remove('hidden');
+    rxSay('Click "Enable audio playback" to start sound.', 'bad');
+  });
+}
+function rxOnState(pc) {
+  if (pc !== rx.pc) return;
+  const st = pc.connectionState;
+  if (st === 'connected') {
+    clearTimeout(rx.graceTimer);
+    rxSay('Live', 'ok');
+    rxPinBox(false);
+    $('rx-enable').classList.add('hidden');
+    rxReport('connected');
+    rxStartStats(pc);
+    rxDiag();
+    if (rx.pinSession) rxRemember(rx.pinSession.deviceId, rx.pinSession.resumeKeyHex);
+  } else if (st === 'connecting' || st === 'new') {
+    rxSay('Connecting to the sending PC...');
+  } else if (st === 'disconnected') {
+    rxSay('Connection unstable. Waiting for the sending PC to recover...', 'bad');
+    clearTimeout(rx.graceTimer);
+    rx.graceTimer = setTimeout(() => {
+      if (rx.pc === pc && pc.connectionState === 'disconnected') rxReport('disconnected');
+    }, T.receiverGraceMs);
+  } else if (st === 'failed') {
+    rxSay('Stream lost. Asking the sending PC to renegotiate...', 'bad');
+    rxReport('failed');
+  }
+}
+function rxStartStats(pc) {
+  clearInterval(rx.statsTimer);
+  rx.statsTimer = setInterval(async () => {
+    if (rx.pc !== pc || pc.connectionState !== 'connected') return;
+    let report;
+    try { report = await pc.getStats(); } catch (e) { return; }
+    let v = null;
+    report.forEach(s => { if (s.type === 'inbound-rtp' && s.kind === 'video') v = s; });
+    const fps = v && typeof v.framesPerSecond === 'number' ? Math.round(v.framesPerSecond) : '—';
+    const res = v && v.frameWidth ? v.frameWidth + '×' + v.frameHeight : '—';
+    const lost = v && typeof v.packetsLost === 'number' ? v.packetsLost : '—';
+    const jitter = v && typeof v.jitter === 'number' ? (v.jitter * 1000).toFixed(1) : '—';
+    let mbps = null;
+    if (v && typeof v.bytesReceived === 'number' && rx.lastIn && v.timestamp > rx.lastIn.ts) {
+      mbps = ((v.bytesReceived - rx.lastIn.bytes) * 8) / ((v.timestamp - rx.lastIn.ts) / 1000) / 1e6;
+    }
+    if (v && typeof v.bytesReceived === 'number') rx.lastIn = { bytes: v.bytesReceived, ts: v.timestamp };
+    const sample = { fps, res, lost, jitter, mbps, at: Date.now() };
+    rx.stats.set(sample.at, sample);
+    rx.stats.prune();
+    setStatus('rx-stats', 'Receiving ' + fps + ' fps · ' + res + ' · packets lost ' + lost +
+      ' · jitter ' + jitter + ' ms · bitrate ' + (mbps == null ? '—' : mbps.toFixed(2) + ' Mbps') +
+      ' · audio ' + (rx.audioSeen ? 'received' : 'not received') + ' · memory ' + heapState());
+  }, T.statsMs);
+}
+
+function rxFollow(sid) {
+  rxClosePc();
+  rx.sid = sid;
+  rx.lastSeq = 0;
+  rx.answeredId = null;
+  rx.pinSession = null;
+  rx.pendingResume = null;
+  rx.resumeTriedFor = null;
+  rx.resumeFailedFor = null;
+  rx.resumeSession = null;
+  rx.resumeAnsweredFor = null;
+  rx.reported = '';
+}
+
+async function rxPost(sealedAnswer, offerId, seq) {
+  try {
+    await api('POST', '/api/sessions/' + rx.sid + '/answer', { offer_id: offerId, sealed: sealedAnswer });
+    rx.answeredId = offerId;
+    rx.lastSeq = Math.max(rx.lastSeq, seq);
+    rx.failures = 0;
+  } catch (err) {
+    if (err.status === 409 && /already/.test(err.message)) {
+      rx.answeredId = offerId;              // someone already answered this offer: ask for a renegotiation
+      rxReport('need-restart');
+    } else if (err.status !== 409 && err.status !== 404) {
+      throw err;                            // network trouble: the loop retries
+    }
+  }
+}
+
+/* Answer an offer with the keys for its mode. Returns false when this page cannot decrypt it. */
+async function rxAnswerOffer(offer, keys) {
+  let plain;
+  try {
+    plain = await openSealed(keys.kA2B, aadOffer(rx.sid, offer.id, offer.kind, offer.mode), offer.sealed);
+  } catch (e) {
+    return false;
+  }
+  const { sdp } = JSON.parse(toText(plain));
+  const restart = offer.kind === 'restart' && !!rx.pc && rx.pc.connectionState !== 'closed';
+  if (!restart) rxNewPc();
+  const pc = rx.pc;
+  rxSay(restart ? 'The sending PC is re-negotiating the connection...' : 'Found the sending PC. Negotiating...', 'ok');
+  try {
+    await pc.setRemoteDescription({ type: 'offer', sdp });
+    await pc.setLocalDescription(await pc.createAnswer());
+    await waitForIce(pc, T.iceGatherMs);
+  } catch (err) {
+    if (restart) rxClosePc();
+    throw err;
+  }
+  const sealedAnswer = await seal(keys.kB2A, aadAnswer(rx.sid, offer.id),
+    utf8(JSON.stringify({ type: 'answer', sdp: pc.localDescription.sdp })));
+  await rxPost(sealedAnswer, offer.id, offer.seq);
+  return true;
+}
+
+async function requestResume() {
+  const rec = rxDevice();
+  if (!rec) return;
+  const nonce = randomId(16);
+  const resumeKey = unhex(rec.resumeKeyHex);
+  const proof = await resumeProof(resumeKey, rx.sid, nonce);
+  rx.pendingResume = { sid: rx.sid, resumeKey, deviceId: rec.deviceId, at: Date.now() };
+  rx.resumeTriedFor = rx.sid;
+  await api('POST', '/api/sessions/' + rx.sid + '/resume', { device_id: rec.deviceId, nonce, proof });
+}
+
+async function receiverLoop() {
+  if (rx.loopRunning) return;
+  rx.loopRunning = true;
+  try {
+    while (!rx.stopped) {
+      let delay = T.rxIdleMs;
+      try {
+        const d = await api('GET', '/api/discover');
+        rx.relayId = d.relay_id || rx.relayId;
+        rx.relayOk = true;
+        if (!d.session_id) {
+          if (!rxLive()) rxSay('Relay ' + d.relay_id + ' is reachable. Looking for the sending PC...');
+        } else {
+          if (d.session_id !== rx.sid) rxFollow(d.session_id);
+          const r = await api('GET', '/api/sessions/' + rx.sid + '/offer');
+          const offer = r.offer;
+          const fresh = offer && offer.id !== rx.answeredId && offer.seq > rx.lastSeq;
+          if (fresh) {
+            if (offer.mode === 'pin' && rx.pinSession) {
+              await rxAnswerOffer(offer, rx.pinSession);
+            } else if (offer.mode === 'resume') {
+              let keys = rx.resumeSession && rx.resumeSession.sid === rx.sid ? rx.resumeSession : null;
+              if (!keys && rx.pendingResume && rx.pendingResume.sid === rx.sid) {
+                const k = await resumeKeys(rx.pendingResume.resumeKey, rx.sid);
+                keys = { sid: rx.sid, kA2B: k.kA2B, kB2A: k.kB2A };
+              }
+              if (keys && await rxAnswerOffer(offer, keys)) { rx.resumeSession = keys; rx.resumeAnsweredFor = rx.sid; }
+            }
+          }
+          if (!rxLive() && !rx.userStopped) {
+            const rec = rxDevice();
+            if (rec && rx.resumeTriedFor !== rx.sid) {
+              await requestResume();
+              rxSay('Found the sending PC. Reconnecting...', 'ok');
+            } else if (rx.resumeTriedFor === rx.sid && rx.pendingResume && rx.resumeAnsweredFor !== rx.sid &&
+                       Date.now() - rx.pendingResume.at > T.resumeWaitMs && rx.resumeFailedFor !== rx.sid) {
+              rx.resumeFailedFor = rx.sid;
+              rx.pendingResume = null;
+              rxPinBox(true);
+              rxSay('Enter the 6-digit code shown on the sending PC.', 'bad');
+            } else if (rx.resumeFailedFor === rx.sid || !rec) {
+              rxPinBox(true);
+              if (!rx.pinBusy && Date.now() - rx.pinMsgAt > 10000) rxSay('Enter the 6-digit code shown on the sending PC.', 'bad');
+            } else {
+              rxSay('Waiting for the sending PC...');
+            }
+          }
+          delay = rxLive() ? T.rxConnectedMs : T.rxNegotiateMs;
+        }
+        rx.failures = 0;
+      } catch (err) {
+        rx.relayOk = false;
+        rx.failures += 1;
+        delay = backoffDelay(rx.failures, T.rxRetryBaseMs, T.rxRetryMaxMs);
+        rxSay('Relay unreachable (' + err.message + '). Retrying in ' + Math.round(delay / 1000) + ' s...', 'bad');
+      }
+      rxDiag();
+      await sleep(delay);
+    }
+  } finally {
+    rx.loopRunning = false;
+  }
+}
+
+/* Typing the code: prove knowledge of it, then wait for the encrypted offer. */
+async function submitPin() {
+  const pin = $('rx-pin').value.trim();
+  if (!/^\d{6}$/.test(pin)) return rxSay('Enter all 6 digits.', 'bad');
+  if (!rx.sid || rx.pinBusy) return;
+  rx.pinBusy = true;
+  rxSay('Checking the code...');
+  try {
+    const p = await api('GET', '/api/sessions/' + rx.sid + '/pake');
+    if (!p.X) return rxSay('No code is open on the sending PC yet.', 'bad');
+    if (p.locked) return rxSay('The sending PC locked this code. Wait for a new code, then try again.', 'bad');
+    const r = await pakeReceiverRespond(pin, p.salt, p.X);
+    const keys = await pakeKeys(p.X, r.Yhex, r.Z, r.V, r.w0, r.w1, p.salt);
+    const cB = await confirmB(keys, p.X, r.Yhex);
+    await api('POST', '/api/sessions/' + rx.sid + '/pake-reply', { Y: r.Yhex, cB });
+    const cA = await confirmA(keys, p.X, r.Yhex);
+    const deadline = Date.now() + T.pinWaitMs;
+    while (Date.now() < deadline) {
+      const res = await api('GET', '/api/sessions/' + rx.sid + '/offer');
+      const offer = res.offer;
+      if (offer && offer.mode === 'pin' && offer.id !== rx.answeredId) {
+        if (!constEq(offer.cA, cA)) return rxSay('The sending PC could not be verified. Check the code and try again.', 'bad');
+        rx.pinSession = { kA2B: keys.kA2B, kB2A: keys.kB2A, deviceId: hex(keys.device).slice(0, 32), resumeKeyHex: hex(keys.resume) };
+        await rxAnswerOffer(offer, rx.pinSession);
+        rxSay('Verified. Connecting...', 'ok');
+        rxPinBox(false);
+        return;
+      }
+      await sleep(500);
+    }
+    rxSay('No answer from the sending PC. Check the code shown there.', 'bad');
+  } catch (err) {
+    rxSay('Could not check the code: ' + err.message, 'bad');
+  } finally {
+    rx.pinBusy = false;
+  }
+}
+
+function rxShowControls(show) { $('rx-controls').classList.toggle('hidden', !show); }
+
+function rxDiag() {
+  const pc = rx.pc;
+  const tracks = rx.remote ? rx.remote.getTracks() : [];
+  const video = tracks.find(t => t.kind === 'video');
+  const audio = tracks.find(t => t.kind === 'audio');
+  rxShowControls(!rxLive());
+  setStatus('rx-diag', [
+    'Relay: ' + (rx.relayOk ? 'reachable' : 'unreachable'),
+    'Session: ' + (rx.sid ? 'found' : 'none'),
+    'Paired: ' + (rxDevice() ? 'yes' : 'no'),
+    'ICE: ' + (pc ? pc.iceConnectionState : '-'),
+    'Peer: ' + (pc ? pc.connectionState : '-'),
+    'Video: ' + (video ? video.readyState : 'none'),
+    'Audio: ' + (audio ? audio.readyState : 'none'),
+    'Attempts: ' + (rx.reconnects + 1),
+    'Last error: ' + (rx.lastError || 'none')
+  ].join('  ·  '));
+}
+
+function rxDisconnect() {
+  rx.userStopped = true;
+  rx.pendingResume = null;
+  rxClosePc();
+  rxPinBox(false);
+  rxSay('Disconnected. Press Connect to join the sending PC again.');
+  rxDiag();
+}
+
+function rxConnectNow() {
+  rx.resumeTriedFor = null; rx.resumeFailedFor = null; rx.pendingResume = null;
+  rx.resumeSession = null; rx.resumeAnsweredFor = null;
+  rx.userStopped = false;
+  rx.resumeTriedFor = null;
+  rx.resumeFailedFor = null;
+  rx.pendingResume = null;
+  rxSay('Connecting...');
+  rxDiag();
+}
+
+function rxFullscreen() {
+  const el = $('remote');
+  if (document.fullscreenElement) { document.exitFullscreen(); return; }
+  const request = el.requestFullscreen || el.webkitRequestFullscreen;
+  if (request) request.call(el);
+}
+
+function enableAudio() {
+  const v = $('remote');
+  v.muted = false;
+  v.play().then(() => $('rx-enable').classList.add('hidden'))
+    .catch(() => rxSay('Playback is still blocked. Check the browser source audio settings.', 'bad'));
+}
+
+async function bootReceiver() {
+  document.body.classList.add('watch-only');
+  if (new URLSearchParams(location.search).get('diag') === '1') document.body.classList.add('diag');
+  rxSay('Starting...');
+  try {
+    await loadRelayInfo();
+  } catch (err) {
+    rxSay('Cannot read the PeerStream relay: ' + err.message + '. Retrying...', 'bad');
+  }
+  rx.stopped = false;
+  receiverLoop();
+  setInterval(() => { rx.stats.prune(); }, 60000);
+}
+
+function stopReceiver() {
+  rx.stopped = true;
+  clearInterval(rx.statsTimer);
+  rxClosePc();
+}
+
+bootReceiver();
+</script>
+<!--@/receiver-->
+
+</body>
+</html>
